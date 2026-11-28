@@ -308,6 +308,51 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testIlfordAndFujifilmKeepDifferentGrainSizesAfterJPEG() throws {
+        let engine = try grainEngine()
+        let input = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5))
+            .cropped(to: CGRect(x: 0, y: 0, width: 768, height: 1024))
+        let original = try XCTUnwrap(engine.context.jpegRepresentation(of: input, colorSpace: engine.colorSpace))
+        for seed: UInt32 in [713021, 829311] {
+            for iso: Float in [400, 3200] {
+                var results = [CIImage]()
+                for brand: GrainBrand in [.ilford, .fujifilm] {
+                    var params = FilterParameters.initialAA
+                    params.grain = GrainSettings(brand: brand, iso: iso, strength: 50)
+                    let jpeg = try engine.jpeg(from: original, parameters: params, grainSeed: seed)
+                    results.append(try XCTUnwrap(CIImage(data: jpeg)))
+                }
+                for scale: CGFloat in [1, 0.5] {
+                    let statistics = results.map { image -> (rms: Double, neighbor: Double) in
+                        let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                        let bytes = pixels(scaled, engine: engine)
+                        let width = Int(scaled.extent.width)
+                        let values = stride(from: 0, to: bytes.count, by: 4).map { Double(bytes[$0]) }
+                        let mean = values.reduce(0, +) / Double(values.count)
+                        var variance = 0.0, xy = 0.0, xx = 0.0, yy = 0.0
+                        for i in values.indices {
+                            let x = values[i] - mean
+                            variance += x * x
+                            if (i + 1) % width != 0 {
+                                let y = values[i + 1] - mean
+                                xy += x * y; xx += x * x; yy += y * y
+                            }
+                        }
+                        return (sqrt(variance / Double(values.count)), xy / sqrt(xx * yy))
+                    }
+                    // A different seed alone cannot satisfy this: check spatial scale,
+                    // not merely different pixels. Inspect actual saved JPEGs at two zooms.
+                    XCTAssertGreaterThan(statistics[0].neighbor - statistics[1].neighbor, 0.12,
+                                         "Ilford must be coarser: ISO \(iso), seed \(seed), scale \(scale)")
+                    if scale == 1 {
+                        XCTAssertGreaterThan(statistics[1].rms / statistics[0].rms, 0.75)
+                        XCTAssertLessThan(statistics[1].rms / statistics[0].rms, 1.25)
+                    }
+                }
+            }
+        }
+    }
+
     private func grainEngine() throws -> FilterEngine {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal unavailable") }
         let engine = FilterEngine(metalDevice: device)

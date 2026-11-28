@@ -200,7 +200,15 @@ private final class FilmGrainKernel: CIImageProcessorKernel {
         } else if (u[1].w < 1.5) {
             noise = field(p, 0.48, seed);
         } else {
-            noise = field(p, 0.32, seed);
+            // A smaller blur on the same lattice was almost indistinguishable
+            // from Ilford. Give Fujifilm its own finer spatial scale, keeping
+            // pixel-centre alignment across preview and full-resolution export.
+            float2 fineP = (p + 0.5) / 0.60 - 0.5;
+            float fine = field(fineP, 0.32, seed);
+            // Restore the soft-limited distribution from the accepted samples.
+            // 0.5797 is RMS(tanh(0.85 * unit Gaussian)); normalization keeps the
+            // strength control comparable instead of merely weakening the grain.
+            noise = tanh(0.85 * fine) / 0.5797;
         }
         float envelope = pow(max(0.0, sin(value * M_PI_F)), 0.55);
         float room = min(value, 1.0 - value);
