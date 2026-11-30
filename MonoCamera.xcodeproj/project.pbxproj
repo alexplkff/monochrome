@@ -25,6 +25,16 @@
 		B00000000000000000000016 /* DoubleExposure.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000016 /* DoubleExposure.swift */; };
 		B00000000000000000000017 /* DoubleExposureStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000017 /* DoubleExposureStore.swift */; };
 		B00000000000000000000018 /* DoubleExposureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000018 /* DoubleExposureTests.swift */; };
+		B00000000000000000000030 /* CameraControlsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000030 /* CameraControlsView.swift */; };
+		B00000000000000000000031 /* CameraDesignPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000031 /* CameraDesignPreview.swift */; };
+		B00000000000000000000032 /* CameraEditorSlider.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000032 /* CameraEditorSlider.swift */; };
+		B00000000000000000000033 /* CameraFocusOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000033 /* CameraFocusOverlay.swift */; };
+		B00000000000000000000034 /* CameraScreenModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000034 /* CameraScreenModel.swift */; };
+		B00000000000000000000035 /* CameraUIStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000035 /* CameraUIStyle.swift */; };
+		B00000000000000000000036 /* DoubleExposureEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000036 /* DoubleExposureEditorView.swift */; };
+		B00000000000000000000037 /* FilmGrainControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000037 /* FilmGrainControls.swift */; };
+		B00000000000000000000038 /* ProfileEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000038 /* ProfileEditorView.swift */; };
+		B00000000000000000000039 /* ProfileLevelsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000039 /* ProfileLevelsView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -58,6 +68,16 @@
 		C00000000000000000000016 /* DoubleExposure.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoubleExposure.swift; sourceTree = "<group>"; };
 		C00000000000000000000017 /* DoubleExposureStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoubleExposureStore.swift; sourceTree = "<group>"; };
 		C00000000000000000000018 /* DoubleExposureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoubleExposureTests.swift; sourceTree = "<group>"; };
+		C00000000000000000000030 /* CameraControlsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraControlsView.swift; sourceTree = "<group>"; };
+		C00000000000000000000031 /* CameraDesignPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraDesignPreview.swift; sourceTree = "<group>"; };
+		C00000000000000000000032 /* CameraEditorSlider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraEditorSlider.swift; sourceTree = "<group>"; };
+		C00000000000000000000033 /* CameraFocusOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraFocusOverlay.swift; sourceTree = "<group>"; };
+		C00000000000000000000034 /* CameraScreenModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraScreenModel.swift; sourceTree = "<group>"; };
+		C00000000000000000000035 /* CameraUIStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraUIStyle.swift; sourceTree = "<group>"; };
+		C00000000000000000000036 /* DoubleExposureEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoubleExposureEditorView.swift; sourceTree = "<group>"; };
+		C00000000000000000000037 /* FilmGrainControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilmGrainControls.swift; sourceTree = "<group>"; };
+		C00000000000000000000038 /* ProfileEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileEditorView.swift; sourceTree = "<group>"; };
+		C00000000000000000000039 /* ProfileLevelsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileLevelsView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -180,6 +200,16 @@
 			isa = PBXGroup;
 			children = (
 				C00000000000000000000011 /* CameraView.swift */,
+				C00000000000000000000039 /* ProfileLevelsView.swift */,
+				C00000000000000000000038 /* ProfileEditorView.swift */,
+				C00000000000000000000037 /* FilmGrainControls.swift */,
+				C00000000000000000000036 /* DoubleExposureEditorView.swift */,
+				C00000000000000000000035 /* CameraUIStyle.swift */,
+				C00000000000000000000034 /* CameraScreenModel.swift */,
+				C00000000000000000000033 /* CameraFocusOverlay.swift */,
+				C00000000000000000000032 /* CameraEditorSlider.swift */,
+				C00000000000000000000031 /* CameraDesignPreview.swift */,
+				C00000000000000000000030 /* CameraControlsView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -287,6 +317,16 @@
 				B00000000000000000000009 /* PresetRepository.swift in Sources */,
 				B00000000000000000000010 /* PhotoLibraryService.swift in Sources */,
 				B00000000000000000000011 /* CameraView.swift in Sources */,
+				B00000000000000000000039 /* ProfileLevelsView.swift in Sources */,
+				B00000000000000000000038 /* ProfileEditorView.swift in Sources */,
+				B00000000000000000000037 /* FilmGrainControls.swift in Sources */,
+				B00000000000000000000036 /* DoubleExposureEditorView.swift in Sources */,
+				B00000000000000000000035 /* CameraUIStyle.swift in Sources */,
+				B00000000000000000000034 /* CameraScreenModel.swift in Sources */,
+				B00000000000000000000033 /* CameraFocusOverlay.swift in Sources */,
+				B00000000000000000000032 /* CameraEditorSlider.swift in Sources */,
+				B00000000000000000000031 /* CameraDesignPreview.swift in Sources */,
+				B00000000000000000000030 /* CameraControlsView.swift in Sources */,
 				B00000000000000000000017 /* DoubleExposureStore.swift in Sources */,
 				B00000000000000000000016 /* DoubleExposure.swift in Sources */,
 			);
@@ -355,6 +395,8 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.alexanderpolyakov.MonoCamera;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_STRICT_CONCURRENCY = targeted;
 				SWIFT_VERSION = 5.0;
 			};

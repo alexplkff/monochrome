@@ -84,7 +84,7 @@ final class CameraViewModel: ObservableObject {
             if case .failed(let error) = outcome { self.show(error) }
             Task { await self.reloadExposureState() }
         }
-        renderer?.update(parameters: draft, compare: false)
+        renderer?.update(parameters: draft)
         self.controller?.onStateChange = { [weak self] ready in
             Task { @MainActor in self?.cameraReady = ready }
         }
@@ -392,10 +392,6 @@ final class CameraViewModel: ObservableObject {
         publishPreview()
     }
 
-    func compare(_ pressed: Bool) {
-        renderer?.update(parameters: draft, compare: pressed, showsGrain: grainPreviewEnabled, exposure: exposurePreview)
-    }
-
     func shutter() {
         guard canShutter, let controller, let reservation = photoQueue.beginCapture() else { return }
         let snapshot = draft
@@ -465,7 +461,7 @@ final class CameraViewModel: ObservableObject {
     }
 
     private func publishPreview() {
-        renderer?.update(parameters: draft, compare: false, showsGrain: grainPreviewEnabled, exposure: exposurePreview)
+        renderer?.update(parameters: draft, showsGrain: grainPreviewEnabled, exposure: exposurePreview)
     }
 
     private func show(_ error: Error) {
