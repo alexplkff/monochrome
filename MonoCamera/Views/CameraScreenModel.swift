@@ -6,6 +6,7 @@ protocol CameraScreenModel: ObservableObject {
     var presets: [FilterPreset] { get }
     var selectedNumber: Int { get }
     var draft: FilterParameters { get }
+    var shootingSettings: ProfileShootingSettings { get set }
     var editorVisible: Bool { get set }
     var errorMessage: String { get }
     var showsError: Bool { get set }
@@ -14,15 +15,13 @@ protocol CameraScreenModel: ObservableObject {
     var isSaveQueueFull: Bool { get }
     var cameraReady: Bool { get }
     var flashSupported: Bool { get }
-    var flashEnabled: Bool { get }
-    var capturePriority: CapturePriority { get set }
+    var isWaitingForShutter: Bool { get }
     var exposureBias: Float { get }
     var exposureRange: ClosedRange<Float> { get }
-    var availableLenses: [CameraLens] { get }
+    var availableLenses: [CameraLensOption] { get }
     var selectedLens: CameraLens { get }
     var isSwitchingLens: Bool { get }
     var histogram: [[Float]] { get }
-    var grainPreviewEnabled: Bool { get }
     var exposureEnabled: Bool { get }
     var exposureSettings: DoubleExposureSettings { get }
     var hasExposureFirst: Bool { get }
@@ -36,6 +35,7 @@ protocol CameraScreenModel: ObservableObject {
     func select(_ number: Int)
     func createPreset()
     func rename(_ old: Int, to new: Int)
+    func setProfileName(_ name: String, for number: Int)
     func delete(_ number: Int)
     func updateWeight(_ channel: Int, value: Float)
     func updateContrast(_ value: Float)
@@ -58,6 +58,12 @@ protocol CameraScreenModel: ObservableObject {
     func cancelExposurePair()
     func retryExposure(_ id: UUID)
     func discardExposureFailure(_ id: UUID)
+}
+
+extension CameraScreenModel {
+    var selectedProfileLabel: String {
+        presets.first(where: { $0.number == selectedNumber })?.label ?? "AA"
+    }
 }
 
 extension CameraViewModel: CameraScreenModel {

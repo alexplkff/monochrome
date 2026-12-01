@@ -5,11 +5,10 @@ import CoreImage
 
 @MainActor
 final class CameraViewModel: ObservableObject {
-    private static let capturePriorityKey = "camera.capturePriority"
-
     @Published private(set) var presets: [FilterPreset]
     @Published private(set) var selectedNumber: Int
     @Published private(set) var draft: FilterParameters
+    @Published var shootingSettings: ProfileShootingSettings
     @Published var editorVisible = false
     @Published var errorMessage = ""
     @Published var showsError = false
@@ -18,19 +17,14 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var isSaveQueueFull = false
     @Published private(set) var cameraReady = false
     @Published private(set) var flashSupported = false
-    @Published private(set) var flashEnabled = false
-    @Published var capturePriority: CapturePriority {
-        didSet { UserDefaults.standard.set(capturePriority.rawValue, forKey: Self.capturePriorityKey) }
-    }
     @Published private(set) var exposureBias: Float = 0
     @Published private(set) var exposureRange: ClosedRange<Float> = -2...2
-    @Published private(set) var availableLenses: [CameraLens] = [.wide]
+    @Published private(set) var availableLenses: [CameraLensOption] = [.wide]
     @Published private(set) var selectedLens: CameraLens = .wide
     @Published private(set) var isSwitchingLens = false
     @Published private(set) var histogram = Array(repeating: Array(repeating: Float(0), count: 64), count: 4)
     @Published private(set) var focusIndicatorPoint: CGPoint?
     @Published private(set) var focusLocked = false
-    @Published private(set) var grainPreviewEnabled = false
     @Published private(set) var exposureEnabled = false
     @Published private(set) var exposureSettings = DoubleExposureSettings()
     @Published private(set) var hasExposureFirst = false
@@ -52,6 +46,10 @@ final class CameraViewModel: ObservableObject {
     private var saveBackgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var starting = false
     private var focusRequest = 0
+    private var photoRotationAngle: CGFloat = 90
+    @Published private var delayedShutterTask: Task<Void, Never>?
+
+    var isWaitingForShutter: Bool { delayedShutterTask != nil }
 
     var canShutter: Bool {
         cameraReady && !isCapturing && !isSwitchingLens && !isSaveQueueFull && !isPreparingExposure
@@ -64,13 +62,20 @@ final class CameraViewModel: ObservableObject {
     }
 
     init() {
-        self.capturePriority = UserDefaults.standard.string(forKey: Self.capturePriorityKey)
-            .flatMap(CapturePriority.init(rawValue:)) ?? .quality
-        let repository = PresetRepository()
+        let defaults = UserDefaults.standard
+        var legacySettings = ProfileShootingSettings(
+            capturePriority: defaults.string(forKey: "camera.capturePriority")
+                .flatMap(CapturePriority.init(rawValue:)) ?? .quality,
+            shutterDelayEnabled: defaults.bool(forKey: "camera.shutterDelayEnabled"),
+            shutterDelayMilliseconds: defaults.integer(forKey: "camera.shutterDelayMilliseconds")
+        )
+        legacySettings.shutterDelayMilliseconds = legacySettings.safeShutterDelayMilliseconds
+        let repository = PresetRepository(legacyShootingSettings: legacySettings)
         self.repository = repository
         self.presets = repository.state.presets.sorted(by: { $0.number < $1.number })
         self.selectedNumber = repository.state.selectedNumber
         self.draft = repository.selected.parameters
+        self.shootingSettings = repository.selected.shootingSettings
         let renderer = MetalPreviewRenderer()
         self.renderer = renderer
         self.controller = renderer.map(CameraController.init(renderer:))
@@ -93,9 +98,12 @@ final class CameraViewModel: ObservableObject {
             if case .failed(let error) = outcome { self.show(error) }
             Task { await self.reloadExposureState() }
         }
-        renderer?.update(parameters: draft)
+        publishPreview()
         self.controller?.onStateChange = { [weak self] ready in
-            Task { @MainActor in self?.cameraReady = ready }
+            Task { @MainActor in
+                self?.cameraReady = ready
+                if !ready { self?.delayedShutterTask?.cancel() }
+            }
         }
         self.controller?.onFlashSupportChange = { [weak self] supported in
             self?.flashSupported = supported
@@ -261,12 +269,24 @@ final class CameraViewModel: ObservableObject {
     }
 
     func stop() {
+        delayedShutterTask?.cancel()
         controller?.stop()
         cameraReady = false
         starting = false
         focusRequest += 1
         focusIndicatorPoint = nil
         focusLocked = false
+    }
+
+    func updatePhotoOrientation() {
+        // Нижняя грань iPhone справа соответствует исходной ориентации заднего сенсора.
+        switch UIDevice.current.orientation {
+        case .landscapeLeft: photoRotationAngle = 0
+        case .landscapeRight: photoRotationAngle = 180
+        case .portrait: photoRotationAngle = 90
+        case .portraitUpsideDown: photoRotationAngle = 270
+        default: return
+        }
     }
 
     func focus(at viewPoint: CGPoint, previewSize: CGSize, lock: Bool) {
@@ -310,6 +330,11 @@ final class CameraViewModel: ObservableObject {
         refresh()
     }
 
+    func setProfileName(_ name: String, for number: Int) {
+        guard repository.setName(name, for: number) else { return }
+        presets = repository.state.presets.sorted(by: { $0.number < $1.number })
+    }
+
     func delete(_ number: Int) {
         guard repository.delete(number) else { return }
         editorVisible = false
@@ -320,9 +345,8 @@ final class CameraViewModel: ObservableObject {
         if editorVisible {
             cancel() // Leaving without Save discards the draft.
         } else {
-            draft = repository.selected.parameters
+            reset()
             editorVisible = true
-            publishPreview()
         }
     }
 
@@ -356,7 +380,7 @@ final class CameraViewModel: ObservableObject {
     }
 
     func setGrainPreview(_ enabled: Bool) {
-        grainPreviewEnabled = enabled
+        shootingSettings.grainPreviewEnabled = enabled
         publishPreview()
     }
 
@@ -373,7 +397,8 @@ final class CameraViewModel: ObservableObject {
     }
 
     func selectLens(_ lens: CameraLens) {
-        guard cameraReady, !isCapturing, !isSwitchingLens, availableLenses.contains(lens),
+        guard cameraReady, !isCapturing, !isSwitchingLens,
+              availableLenses.contains(where: { $0.lens == lens }),
               let controller else { return }
         isSwitchingLens = true
         controller.switchLens(to: lens, exposureBias: exposureBias) { [weak self] error in
@@ -388,34 +413,38 @@ final class CameraViewModel: ObservableObject {
     }
 
     func reset() {
-        draft = repository.selected.parameters
+        let preset = repository.selected
+        draft = preset.parameters
+        shootingSettings = preset.shootingSettings
         publishPreview()
     }
 
     func save() {
-        repository.save(draft, for: selectedNumber)
+        repository.save(draft, for: selectedNumber, shootingSettings: shootingSettings)
         editorVisible = false
         refresh()
     }
 
     func cancel() {
         editorVisible = false
-        draft = repository.selected.parameters
-        publishPreview()
+        reset()
     }
 
     func toggleFlash() {
-        guard flashSupported, cameraReady, !isCapturing, !isSwitchingLens else { return }
-        flashEnabled.toggle()
+        guard !editorVisible, flashSupported, cameraReady, !isCapturing, !isSwitchingLens else { return }
+        shootingSettings.flashEnabled.toggle()
+        save()
     }
 
     func shutter() {
         guard canShutter, let controller, let reservation = photoQueue.beginCapture() else { return }
         let snapshot = draft
+        let shooting = shootingSettings
+        let usesFlash = flashSupported && shooting.flashEnabled
         let usingExposure = exposureEnabled
         let firstCapture = !hasExposureFirst
         let settings = exposureSettings
-        controller.capture(priority: capturePriority, flashEnabled: flashSupported && flashEnabled) { [weak self] result in
+        let finishCapture: (Result<Data, Error>) -> Void = { [weak self] result in
             guard let self else { return }
             switch result {
             case .failure(let error):
@@ -447,6 +476,28 @@ final class CameraViewModel: ObservableObject {
                 }
             }
         }
+        let takePhoto = { [weak self] in
+            guard let self else { return }
+            self.updatePhotoOrientation()
+            controller.capture(priority: shooting.capturePriority, flashEnabled: usesFlash,
+                               rotationAngle: self.photoRotationAngle, completion: finishCapture)
+        }
+        guard shooting.shutterDelayEnabled else {
+            takePhoto()
+            return
+        }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .milliseconds(shooting.safeShutterDelayMilliseconds)
+        delayedShutterTask = Task { [weak self] in
+            try? await clock.sleep(until: deadline)
+            guard let self else { return }
+            self.delayedShutterTask = nil
+            guard !Task.isCancelled, self.cameraReady else {
+                self.photoQueue.cancelCapture(reservation)
+                return
+            }
+            takePhoto()
+        }
     }
 
     func handleMemoryWarning() {
@@ -473,12 +524,11 @@ final class CameraViewModel: ObservableObject {
     private func refresh() {
         presets = repository.state.presets.sorted(by: { $0.number < $1.number })
         selectedNumber = repository.state.selectedNumber
-        draft = repository.selected.parameters
-        publishPreview()
+        reset()
     }
 
     private func publishPreview() {
-        renderer?.update(parameters: draft, showsGrain: grainPreviewEnabled, exposure: exposurePreview)
+        renderer?.update(parameters: draft, showsGrain: shootingSettings.grainPreviewEnabled, exposure: exposurePreview)
     }
 
     private func show(_ error: Error) {

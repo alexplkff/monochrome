@@ -22,14 +22,12 @@ final class CameraDesignModel: CameraScreenModel {
                                             FilterPreset(number: 1, parameters: .initialAA)]
     @Published private(set) var selectedNumber = 0
     @Published private(set) var draft = FilterParameters.initialAA
+    @Published var shootingSettings = ProfileShootingSettings.initial
     @Published var editorVisible = false
     @Published var errorMessage = ""
     @Published var showsError = false
-    @Published private(set) var flashEnabled = false
-    @Published var capturePriority: CapturePriority = .quality
     @Published private(set) var exposureBias: Float = 0
     @Published private(set) var selectedLens: CameraLens = .wide
-    @Published private(set) var grainPreviewEnabled = false
     @Published private(set) var exposureEnabled = false
     @Published private(set) var exposureSettings = DoubleExposureSettings()
     @Published private(set) var hasExposureFirst = false
@@ -38,12 +36,17 @@ final class CameraDesignModel: CameraScreenModel {
     @Published private(set) var focusLocked = false
 
     let isCapturing = false
+    let isWaitingForShutter = false
     let pendingPhotoCount = 0
     let isSaveQueueFull = false
     let cameraReady = true
     let flashSupported = true
     let exposureRange: ClosedRange<Float> = -2...2
-    let availableLenses = CameraLens.allCases
+    let availableLenses: [CameraLensOption] = [
+        CameraLensOption(lens: .ultraWide, zoomFactor: 0.5),
+        .wide,
+        CameraLensOption(lens: .telephoto, zoomFactor: 4)
+    ]
     let isSwitchingLens = false
     let exposureFailures: [ExposureRecord] = []
     let isPreparingExposure = false
@@ -77,6 +80,7 @@ final class CameraDesignModel: CameraScreenModel {
         guard let preset = presets.first(where: { $0.number == number }) else { return }
         selectedNumber = number
         draft = preset.parameters
+        shootingSettings = preset.shootingSettings
         editorVisible = false
     }
 
@@ -93,6 +97,11 @@ final class CameraDesignModel: CameraScreenModel {
         if selectedNumber == old { select(new) }
     }
 
+    func setProfileName(_ name: String, for number: Int) {
+        guard let index = presets.firstIndex(where: { $0.number == number }) else { return }
+        presets[index].setName(name)
+    }
+
     func delete(_ number: Int) {
         presets.removeAll { $0.number == number }
         if selectedNumber == number { select(0) }
@@ -103,7 +112,7 @@ final class CameraDesignModel: CameraScreenModel {
     func updateGrainBrand(_ brand: GrainBrand) { draft.grain.brand = brand }
     func updateGrainISO(_ value: Float) { draft.grain.iso = value }
     func updateGrainStrength(_ value: Float) { draft.grain.strength = value }
-    func setGrainPreview(_ enabled: Bool) { grainPreviewEnabled = enabled }
+    func setGrainPreview(_ enabled: Bool) { shootingSettings.grainPreviewEnabled = enabled }
 
     func updateLevels(_ channel: LevelChannel, handle: Int, value: Float) {
         var levels = draft.levels(for: channel)
@@ -113,11 +122,16 @@ final class CameraDesignModel: CameraScreenModel {
 
     func updateExposure(_ value: Float) { exposureBias = value }
     func selectLens(_ lens: CameraLens) { selectedLens = lens }
-    func reset() { draft = presets.first(where: { $0.number == selectedNumber })?.parameters ?? .initialAA }
+    func reset() {
+        let preset = presets.first(where: { $0.number == selectedNumber })
+        draft = preset?.parameters ?? .initialAA
+        shootingSettings = preset?.shootingSettings ?? .initial
+    }
 
     func save() {
         if let index = presets.firstIndex(where: { $0.number == selectedNumber }) {
             presets[index].parameters = draft
+            presets[index].shootingSettings = shootingSettings
         }
         editorVisible = false
     }
@@ -127,7 +141,11 @@ final class CameraDesignModel: CameraScreenModel {
         editorVisible = false
     }
 
-    func toggleFlash() { flashEnabled.toggle() }
+    func toggleFlash() {
+        guard !editorVisible else { return }
+        shootingSettings.flashEnabled.toggle()
+        save()
+    }
     func shutter() { if exposureEnabled { hasExposureFirst.toggle() } }
     func setExposureEnabled(_ enabled: Bool) { exposureEnabled = enabled }
     func updateExposureSettings(_ update: (inout DoubleExposureSettings) -> Void) { update(&exposureSettings) }
@@ -181,7 +199,8 @@ struct CameraDesignPreview: View {
             case .grain:
                 FilmGrainControls(
                     settings: model.draft.grain,
-                    previewEnabled: Binding(get: { model.grainPreviewEnabled }, set: model.setGrainPreview),
+                    previewEnabled: Binding(get: { model.shootingSettings.grainPreviewEnabled },
+                                            set: model.setGrainPreview),
                     onBrand: model.updateGrainBrand, onISO: model.updateGrainISO,
                     onStrength: model.updateGrainStrength
                 )

@@ -9,11 +9,11 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("ПРОФИЛЬ \(model.selectedNumber == 0 ? "AA" : String(model.selectedNumber))")
+                Text("ПРОФИЛЬ \(model.selectedProfileLabel)")
                     .font(CameraUIStyle.Typography.section)
                 Spacer()
                 Button { model.shutter() } label: {
-                    Image(systemName: "camera")
+                    Image(systemName: model.isWaitingForShutter ? "clock" : "camera")
                 }
                 .disabled(!model.canShutter)
                 .accessibilityLabel("Снять фото с текущими настройками")
@@ -32,7 +32,7 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
                         Text("Приоритет съёмки")
                             .accessibilityHidden(true)
                         Spacer()
-                        Picker("Приоритет съёмки", selection: $model.capturePriority) {
+                        Picker("Приоритет съёмки", selection: $model.shootingSettings.capturePriority) {
                             Text("Качество").tag(CapturePriority.quality)
                             Text("Баланс").tag(CapturePriority.balanced)
                         }
@@ -41,9 +41,14 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
                         .tint(CameraUIStyle.Palette.foreground)
                     }
                     .font(CameraUIStyle.Typography.body)
+                    Toggle("Вспышка", isOn: $model.shootingSettings.flashEnabled)
+                        .toggleStyle(MonochromeToggleStyle())
+                        .font(CameraUIStyle.Typography.body)
+                    shutterDelayControls
                     FilmGrainControls(
                         settings: model.draft.grain,
-                        previewEnabled: Binding(get: { model.grainPreviewEnabled }, set: model.setGrainPreview),
+                        previewEnabled: Binding(get: { model.shootingSettings.grainPreviewEnabled },
+                                                set: model.setGrainPreview),
                         onBrand: model.updateGrainBrand,
                         onISO: model.updateGrainISO,
                         onStrength: model.updateGrainStrength
@@ -66,6 +71,33 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
         }
         .foregroundStyle(CameraUIStyle.Palette.foreground)
         .background(CameraUIStyle.Palette.panel)
+    }
+
+    private var shutterDelayControls: some View {
+        let delayRange = ProfileShootingSettings.shutterDelayRange
+        let milliseconds = model.shootingSettings.safeShutterDelayMilliseconds
+        let durationLabel = "\(milliseconds) мс"
+        return VStack(spacing: CameraUIStyle.Editor.sliderSpacing) {
+            Toggle("Задержка спуска", isOn: $model.shootingSettings.shutterDelayEnabled)
+                .toggleStyle(MonochromeToggleStyle())
+            if model.shootingSettings.shutterDelayEnabled {
+                HStack(spacing: CameraUIStyle.Editor.sliderSpacing) {
+                    Slider(value: Binding(get: { Double(model.shootingSettings.safeShutterDelayMilliseconds) },
+                                          set: { model.shootingSettings.shutterDelayMilliseconds = Int($0.rounded()) }),
+                           in: Double(delayRange.lowerBound)...Double(delayRange.upperBound),
+                           step: 10) {
+                        Text("Длительность задержки спуска")
+                    }
+                    .tint(CameraUIStyle.Palette.foreground)
+                    .accessibilityValue(durationLabel)
+                    Text(durationLabel)
+                        .monospacedDigit()
+                        .frame(width: CameraUIStyle.Editor.shutterDelayValueWidth, alignment: .trailing)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .font(CameraUIStyle.Typography.body)
     }
 }
 

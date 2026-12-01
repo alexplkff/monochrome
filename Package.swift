@@ -12,7 +12,7 @@ let package = Package(
                           "Assets.xcassets", "Camera/CameraController.swift"],
                 sources: ["Filters/FilterParameters.swift", "Filters/FilterEngine.swift", "Filters/FilmGrainFilter.swift",
                           "Filters/DoubleExposure.swift", "Storage/DoubleExposureStore.swift",
-                          "Presets/PresetRepository.swift", "Camera/CameraError.swift",
+                          "Presets/PresetRepository.swift", "Camera/CameraError.swift", "Camera/CameraLens.swift",
                           "Storage/PhotoProcessingQueue.swift"]),
         .testTarget(name: "MonoCameraCoreTests", dependencies: ["MonoCameraCore"],
                     path: "MonoCameraTests")

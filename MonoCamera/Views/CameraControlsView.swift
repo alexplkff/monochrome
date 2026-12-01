@@ -5,6 +5,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     @ObservedObject var model: Model
     @Binding var exposurePhoto: PhotosPickerItem?
     let isLoadingPhoto: Bool
+    @State private var profileToRename: FilterPreset?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -17,7 +18,11 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                         .font(CameraUIStyle.Typography.caption)
                         .foregroundStyle(CameraUIStyle.Palette.warning)
                 }
-                if model.pendingPhotoCount > 0 {
+                if model.isWaitingForShutter {
+                    Text("Задержка спуска")
+                        .font(CameraUIStyle.Typography.queue)
+                        .foregroundStyle(CameraUIStyle.Palette.secondary)
+                } else if model.pendingPhotoCount > 0 {
                     Text(model.isSaveQueueFull ? "Очередь заполнена" : "Сохранение: \(model.pendingPhotoCount)")
                         .font(CameraUIStyle.Typography.queue)
                         .foregroundStyle(CameraUIStyle.Palette.secondary)
@@ -48,6 +53,12 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             .foregroundStyle(CameraUIStyle.Palette.foreground)
             .padding(.horizontal, CameraUIStyle.Camera.shutterRowInset)
             .frame(height: CameraUIStyle.Camera.shutterRowHeight)
+        }
+        .sheet(item: $profileToRename) { preset in
+            ProfileNameEditor(name: preset.name ?? "") { name in
+                model.setProfileName(name, for: preset.number)
+            }
+            .presentationDetents([.medium])
         }
     }
 
@@ -94,7 +105,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     }
 
     private var flashControl: some View {
-        let enabled = model.flashSupported && model.flashEnabled
+        let enabled = model.flashSupported && model.shootingSettings.flashEnabled
         return Button { model.toggleFlash() } label: {
             Image(systemName: enabled ? "bolt.fill" : "bolt.slash")
                 .foregroundStyle(enabled ? CameraUIStyle.Palette.flash : CameraUIStyle.Palette.foreground)
@@ -112,13 +123,14 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     }
 
     private var profileMenu: some View {
-        Menu {
+        let userProfiles = model.presets.filter { $0.number != 0 }
+        return Menu {
             ForEach(model.presets) { preset in
                 Button { model.select(preset.number) } label: {
                     if model.selectedNumber == preset.number {
-                        Label(preset.label, systemImage: "checkmark")
+                        Label(profileMenuLabel(for: preset), systemImage: "checkmark")
                     } else {
-                        Text(preset.label)
+                        Text(profileMenuLabel(for: preset))
                     }
                 }
             }
@@ -126,8 +138,8 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             if model.presets.count < 9 {
                 Button("Создать профиль", systemImage: "plus") { model.createPreset() }
                 Menu("Изменить номер") {
-                    ForEach(model.presets.filter { $0.number != 0 }) { preset in
-                        Menu(preset.label) {
+                    ForEach(userProfiles) { preset in
+                        Menu(profileMenuLabel(for: preset)) {
                             ForEach((1...8).filter { candidate in
                                 !model.presets.contains(where: { $0.number == candidate })
                             }, id: \.self) { number in
@@ -137,18 +149,23 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                     }
                 }
             }
-            if model.presets.contains(where: { $0.number != 0 }) {
+            if !userProfiles.isEmpty {
+                Menu("Переименовать профиль") {
+                    ForEach(userProfiles) { preset in
+                        Button(profileMenuLabel(for: preset)) { profileToRename = preset }
+                    }
+                }
                 Menu("Удалить профиль") {
-                    ForEach(model.presets.filter { $0.number != 0 }) { preset in
+                    ForEach(userProfiles) { preset in
                         Button(role: .destructive) { model.delete(preset.number) } label: {
-                            Text(preset.label)
+                            Text(profileMenuLabel(for: preset))
                         }
                     }
                 }
             }
         } label: {
             HStack(spacing: CameraUIStyle.Camera.profileLabelSpacing) {
-                Text(model.presets.first(where: { $0.number == model.selectedNumber })?.label ?? "AA")
+                Text(model.selectedProfileLabel)
                 Image(systemName: "chevron.down").font(CameraUIStyle.Typography.profileChevron)
             }
             .font(CameraUIStyle.Typography.profile)
@@ -158,6 +175,14 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             .background(CameraUIStyle.Palette.controlBackground, in: CameraUIStyle.Camera.pillShape)
         }
         .accessibilityLabel("Выбрать профиль")
+        .accessibilityValue(model.selectedProfileLabel)
+    }
+
+    private func profileMenuLabel(for preset: FilterPreset) -> String {
+        guard preset.name != nil, model.presets.contains(where: {
+            $0.number != preset.number && $0.label == preset.label
+        }) else { return preset.label }
+        return "\(preset.label) · \(preset.number)"
     }
 
     private var exposureControl: some View {
@@ -180,19 +205,22 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     }
 
     private var cameraMenu: some View {
-        Menu {
-            ForEach(model.availableLenses) { lens in
-                Button { model.selectLens(lens) } label: {
-                    if model.selectedLens == lens {
-                        Label("\(lens.label) \(lens.name)", systemImage: "checkmark")
+        let selected = model.availableLenses.first { $0.lens == model.selectedLens } ?? .wide
+        return Menu {
+            ForEach(model.availableLenses) { option in
+                Button { model.selectLens(option.lens) } label: {
+                    if selected.id == option.id {
+                        Label(option.menuLabel, systemImage: "checkmark")
                     } else {
-                        Text("\(lens.label) \(lens.name)")
+                        Text(option.menuLabel)
                     }
                 }
             }
         } label: {
             HStack(spacing: CameraUIStyle.Camera.lensLabelSpacing) {
-                Text(model.selectedLens.label)
+                Text(selected.buttonLabel)
+                    .lineLimit(1)
+                    .minimumScaleFactor(CameraUIStyle.Camera.lensLabelMinimumScale)
                 Image(systemName: "chevron.down").font(CameraUIStyle.Typography.lensChevron)
             }
             .font(CameraUIStyle.Typography.lens)
@@ -200,6 +228,46 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         }
         .disabled(!model.cameraReady || model.isCapturing || model.isSwitchingLens)
         .accessibilityLabel("Выбрать камеру")
+        .accessibilityValue(selected.menuLabel)
+    }
+}
+
+private struct ProfileNameEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var name: String
+    let onSave: (String) -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Название профиля", text: $name)
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .onSubmit(save)
+                } footer: {
+                    Text("До \(FilterPreset.maxNameLength) букв. Пустое поле вернёт номер профиля.")
+                }
+            }
+            .navigationTitle("Название профиля")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Отмена") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Сохранить", action: save)
+                        .disabled(FilterPreset.normalizedName(name) == nil)
+                }
+            }
+        }
+    }
+
+    private func save() {
+        guard let normalized = FilterPreset.normalizedName(name) else { return }
+        onSave(normalized)
+        dismiss()
     }
 }
 

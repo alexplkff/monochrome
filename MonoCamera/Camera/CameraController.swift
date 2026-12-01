@@ -1,10 +1,7 @@
 import AVFoundation
 import Foundation
 
-enum CapturePriority: String, Sendable {
-    case quality
-    case balanced
-
+private extension CapturePriority {
     var photoQualityPrioritization: AVCapturePhotoOutput.QualityPrioritization {
         switch self {
         case .quality: .quality
@@ -13,34 +10,12 @@ enum CapturePriority: String, Sendable {
     }
 }
 
-enum CameraLens: String, CaseIterable, Identifiable, Sendable {
-    case ultraWide
-    case wide
-    case telephoto
-
-    var id: String { rawValue }
-
+private extension CameraLens {
     var deviceType: AVCaptureDevice.DeviceType {
         switch self {
         case .ultraWide: .builtInUltraWideCamera
         case .wide: .builtInWideAngleCamera
         case .telephoto: .builtInTelephotoCamera
-        }
-    }
-
-    var label: String {
-        switch self {
-        case .ultraWide: "0.5×"
-        case .wide: "1×"
-        case .telephoto: "4×"
-        }
-    }
-
-    var name: String {
-        switch self {
-        case .ultraWide: "Сверхширокая"
-        case .wide: "Основная"
-        case .telephoto: "Телефото"
         }
     }
 }
@@ -64,7 +39,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var observers: [NSObjectProtocol] = []
     var onStateChange: ((Bool) -> Void)?
     var onExposureRange: ((ClosedRange<Float>) -> Void)?
-    var onLensesAvailable: (([CameraLens], CameraLens) -> Void)?
+    var onLensesAvailable: (([CameraLensOption], CameraLens) -> Void)?
     var onFlashSupportChange: (@MainActor (Bool) -> Void)?
     var onHistogram: (([[Float]]) -> Void)?
     @MainActor private var pendingExposureUpdate: DispatchWorkItem?
@@ -221,10 +196,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         DispatchQueue.main.async { self.onFlashSupportChange?(supported) }
     }
 
-    func capture(priority: CapturePriority, flashEnabled: Bool,
+    func capture(priority: CapturePriority, flashEnabled: Bool, rotationAngle: CGFloat,
                  completion: @escaping (Result<Data, Error>) -> Void) {
         sessionQueue.async {
-            guard self.session.isRunning else {
+            guard self.session.isRunning, let connection = self.photoOutput.connection(with: .video) else {
                 DispatchQueue.main.async { completion(.failure(CameraError.unavailable)) }
                 return
             }
@@ -244,6 +219,15 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             settings.photoQualityPrioritization = requestedPriority.rawValue <= maximumPriority.rawValue
                 ? requestedPriority : maximumPriority
             settings.flashMode = flashEnabled ? .on : .off
+
+            // The photo output records the orientation in the original's metadata.
+            guard connection.isVideoRotationAngleSupported(rotationAngle) else {
+                DispatchQueue.main.async { completion(.failure(CameraError.configurationFailed)) }
+                return
+            }
+            if connection.videoRotationAngle != rotationAngle {
+                connection.videoRotationAngle = rotationAngle
+            }
 
             let identifier = settings.uniqueID
             let delegate = PhotoDelegate(requiresFlash: flashEnabled) { [weak self] result in
@@ -307,7 +291,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 self.pendingExposureRelock = nil
                 self.captureInput = newInput
                 self.captureDevice = device
-                self.applyPortraitRotation()
+                self.applyPortraitPreviewRotation()
                 self.renderer.clear()
                 self.publishFlashSupport()
                 DispatchQueue.main.async {
@@ -321,14 +305,32 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     private func configure() throws {
+        let virtualTypes: [AVCaptureDevice.DeviceType] = [
+            .builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera
+        ]
         let discovery = AVCaptureDevice.DiscoverySession(
-            deviceTypes: CameraLens.allCases.map(\.deviceType), mediaType: .video, position: .back
+            deviceTypes: CameraLens.allCases.map(\.deviceType) + virtualTypes,
+            mediaType: .video, position: .back
         )
         devicesByLens = Dictionary(uniqueKeysWithValues: CameraLens.allCases.compactMap { lens in
             discovery.devices.first(where: { $0.deviceType == lens.deviceType }).map { (lens, $0) }
         })
         guard let device = devicesByLens[.wide] else {
             throw CameraError.unavailable
+        }
+        var zoomFactors: [CameraLens: Double] = [.wide: 1]
+        for type in virtualTypes {
+            guard let virtualCamera = discovery.devices.first(where: { $0.deviceType == type }) else { continue }
+            let lenses = virtualCamera.constituentDevices.map { constituent in
+                devicesByLens.first { $0.value.uniqueID == constituent.uniqueID }?.key
+            }
+            let factors = CameraLens.zoomFactors(
+                for: lenses, switchOverFactors: virtualCamera.virtualDeviceSwitchOverVideoZoomFactors.map(\.doubleValue)
+            )
+            zoomFactors.merge(factors) { existing, _ in existing }
+        }
+        let lenses = CameraLens.allCases.compactMap { lens in
+            devicesByLens[lens].map { _ in CameraLensOption(lens: lens, zoomFactor: zoomFactors[lens]) }
         }
         let input = try AVCaptureDeviceInput(device: device)
         captureDevice = device
@@ -337,7 +339,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                                                 point: nil, lock: false)
         DispatchQueue.main.async {
             self.onExposureRange?(range)
-            self.onLensesAvailable?(CameraLens.allCases.filter { self.devicesByLens[$0] != nil }, .wide)
+            self.onLensesAvailable?(lenses, .wide)
         }
         let video = AVCaptureVideoDataOutput()
         video.alwaysDiscardsLateVideoFrames = true
@@ -354,7 +356,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         session.addOutput(video)
         session.addOutput(photoOutput)
         photoOutput.maxPhotoQualityPrioritization = .quality
-        applyPortraitRotation()
+        applyPortraitPreviewRotation()
     }
 
     private func configureCameraControls(for device: AVCaptureDevice, exposureBias: Float,
@@ -389,12 +391,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         return range
     }
 
-    private func applyPortraitRotation() {
+    private func applyPortraitPreviewRotation() {
         if let connection = session.outputs.compactMap({ $0 as? AVCaptureVideoDataOutput }).first?.connection(with: .video),
            connection.isVideoRotationAngleSupported(90) {
-            connection.videoRotationAngle = 90
-        }
-        if let connection = photoOutput.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
             connection.videoRotationAngle = 90
         }
     }

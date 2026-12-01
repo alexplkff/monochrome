@@ -117,6 +117,8 @@ enum CameraUIStyle {
         static let profileLabelSpacing: CGFloat = 6
         /// Расстояние от значения увеличения до стрелки.
         static let lensLabelSpacing: CGFloat = 3
+        /// Минимальный масштаб подписи, когда вместо кратности показано название объектива.
+        static let lensLabelMinimumScale: CGFloat = 0.7
         /// Боковой внутренний отступ кнопки профиля.
         static let profileHorizontalPadding: CGFloat = 14
         /// Вертикальный внутренний отступ кнопки профиля.
@@ -177,6 +179,8 @@ enum CameraUIStyle {
         static let sliderLabelWidth: CGFloat = 80
         /// Ширина числового значения регулятора.
         static let sliderValueWidth: CGFloat = 44
+        /// Ширина значения задержки спуска вместе с единицей измерения.
+        static let shutterDelayValueWidth: CGFloat = 64
     }
 
     enum Levels {

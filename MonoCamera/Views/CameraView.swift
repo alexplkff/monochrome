@@ -88,9 +88,22 @@ struct CameraView: View {
                     .font(CameraUIStyle.Typography.body)
             }
         }
-        .onAppear { model.start() }
+        .onAppear {
+            UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+            model.updatePhotoOrientation()
+            model.start()
+        }
+        .onDisappear { UIDevice.current.endGeneratingDeviceOrientationNotifications() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { model.start() } else { model.stop() }
+            if phase == .active {
+                model.updatePhotoOrientation()
+                model.start()
+            } else {
+                model.stop()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            model.updatePhotoOrientation()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             model.handleMemoryWarning()

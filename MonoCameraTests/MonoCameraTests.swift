@@ -1,7 +1,9 @@
 import XCTest
 import CoreImage
 import CoreGraphics
+import ImageIO
 import Metal
+import UniformTypeIdentifiers
 #if canImport(MonoCamera)
 @testable import MonoCamera
 #else
@@ -9,6 +11,36 @@ import Metal
 #endif
 
 final class MonoCameraTests: XCTestCase, @unchecked Sendable {
+    func testLensZoomFactorsUseTheMainCameraAsOneTimes() {
+        for telephoto in [3.0, 4.0, 5.0] {
+            let factors = CameraLens.zoomFactors(
+                for: [.ultraWide, .wide, .telephoto], switchOverFactors: [2, telephoto * 2]
+            )
+            XCTAssertEqual(factors, [.ultraWide: 0.5, .wide: 1, .telephoto: telephoto])
+        }
+        XCTAssertEqual(CameraLens.zoomFactors(for: [.ultraWide, .wide], switchOverFactors: [2]),
+                       [.ultraWide: 0.5, .wide: 1])
+        XCTAssertEqual(CameraLens.zoomFactors(for: [.wide, .telephoto], switchOverFactors: [2]),
+                       [.wide: 1, .telephoto: 2])
+        XCTAssertEqual(CameraLens.zoomFactors(for: [.wide], switchOverFactors: []), [.wide: 1])
+    }
+
+    func testLensZoomFactorsKeepPositionsOfUnlistedConstituents() {
+        XCTAssertEqual(CameraLens.zoomFactors(for: [.wide, nil, .telephoto], switchOverFactors: [2, 4]),
+                       [.wide: 1, .telephoto: 4])
+    }
+
+    func testLensLabelsFallBackToNamesWithoutUsableZoomMetadata() {
+        XCTAssertTrue(CameraLens.zoomFactors(for: [.wide, .telephoto], switchOverFactors: []).isEmpty)
+        XCTAssertTrue(CameraLens.zoomFactors(for: [.wide, .telephoto], switchOverFactors: [.infinity]).isEmpty)
+        XCTAssertTrue(CameraLens.zoomFactors(for: [.wide, .telephoto], switchOverFactors: [0.5]).isEmpty)
+        XCTAssertTrue(CameraLens.zoomFactors(for: [.ultraWide, .telephoto], switchOverFactors: [6]).isEmpty)
+        let option = CameraLensOption(lens: .telephoto, zoomFactor: nil)
+        XCTAssertNil(option.zoomLabel)
+        XCTAssertEqual(option.buttonLabel, "Теле")
+        XCTAssertEqual(option.menuLabel, "Телефото")
+    }
+
     func testWeightsNormalizeAndPreserveLastValidCombination() {
         var parameters = FilterParameters(redWeight: 1, greenWeight: 0, blueWeight: 0, contrast: 0)
         parameters.setWeight(0, to: 0)
@@ -44,6 +76,43 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(reopened.delete(5))
         XCTAssertEqual(reopened.selected.number, 0)
         XCTAssertEqual(reopened.create()?.number, 1)
+    }
+
+    func testCustomProfileNamePersistsWithoutChangingProfileSettingsOrSelection() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let repository = PresetRepository(url: url)
+        var parameters = try XCTUnwrap(repository.create()).parameters
+        parameters.contrast = 24
+        let settings = ProfileShootingSettings(capturePriority: .balanced, flashEnabled: true)
+        repository.save(parameters, for: 1, shootingSettings: settings)
+        XCTAssertTrue(repository.select(0))
+        XCTAssertTrue(repository.setName(" nght ", for: 1))
+        XCTAssertEqual(repository.selected.label, "AA")
+
+        let reopened = PresetRepository(url: url)
+        XCTAssertTrue(reopened.select(1))
+        XCTAssertEqual(reopened.selected.label, "NGHT")
+        XCTAssertEqual(reopened.selected.parameters, parameters)
+        XCTAssertEqual(reopened.selected.shootingSettings, settings)
+        XCTAssertTrue(reopened.rename(1, to: 5))
+        XCTAssertEqual(reopened.selected.label, "NGHT")
+        XCTAssertTrue(reopened.setName("", for: 5))
+        XCTAssertEqual(PresetRepository(url: url).selected.label, "5")
+    }
+
+    func testProfileNamesAllowFourLettersAndKeepAAPermanent() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let repository = PresetRepository(url: url)
+        XCTAssertFalse(repository.setName("DAY", for: 0))
+        XCTAssertFalse(repository.setName("DAY", for: 8))
+        XCTAssertEqual(try XCTUnwrap(repository.create()).label, "1")
+        XCTAssertTrue(repository.setName("Горы", for: 1))
+        XCTAssertFalse(repository.setName("NIGHT", for: 1))
+        XCTAssertFalse(repository.setName("DA7", for: 1))
+        XCTAssertFalse(repository.setName("D AY", for: 1))
+        XCTAssertEqual(repository.selected.label, "ГОРЫ")
     }
 
     func testMixerChangesRedSubjectBrightness() throws {
@@ -112,6 +181,37 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
                                                                     previewSize: preview, frameSize: frame))
         XCTAssertEqual(upperLeft.x, 0, accuracy: 0.001)
         XCTAssertEqual(upperLeft.y, 1, accuracy: 0.001)
+    }
+
+    func testLandscapeJPEGExportAppliesOrientationExactlyOnce() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal unavailable") }
+        let engine = FilterEngine(metalDevice: device)
+        let bounds = CGRect(x: 0, y: 0, width: 120, height: 80)
+        let left = CGRect(x: 0, y: 0, width: 60, height: 80)
+        let input = CIImage(color: .white).cropped(to: left)
+            .composited(over: CIImage(color: .black).cropped(to: bounds))
+        let pixelsImage = try XCTUnwrap(engine.context.createCGImage(input, from: bounds))
+        for orientation: CGImagePropertyOrientation in [.up, .down] {
+            let encoded = NSMutableData()
+            let destination = try XCTUnwrap(CGImageDestinationCreateWithData(
+                encoded, UTType.jpeg.identifier as CFString, 1, nil
+            ))
+            CGImageDestinationAddImage(destination, pixelsImage, [
+                kCGImagePropertyOrientation: orientation.rawValue
+            ] as CFDictionary)
+            XCTAssertTrue(CGImageDestinationFinalize(destination))
+
+            let jpeg = try engine.jpeg(from: encoded as Data, parameters: .initialAA)
+            let actual = try XCTUnwrap(CIImage(data: jpeg))
+            XCTAssertEqual(actual.extent, bounds)
+            XCTAssertEqual((actual.properties[kCGImagePropertyOrientation as String] as? Int) ?? 1, 1)
+            let bytes = pixels(actual, engine: engine)
+            if orientation == .up {
+                XCTAssertGreaterThan(bytes[20 * 4], bytes[100 * 4])
+            } else {
+                XCTAssertLessThan(bytes[20 * 4], bytes[100 * 4])
+            }
+        }
     }
 
     @MainActor
@@ -229,11 +329,56 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at: url) }
         let legacy = #"{"version":1,"selectedNumber":3,"presets":[{"number":0,"parameters":{"redWeight":0.2,"greenWeight":0.7,"blueWeight":0.1,"contrast":12}},{"number":3,"parameters":{"redWeight":0.5,"greenWeight":0.3,"blueWeight":0.2,"contrast":40}}]}"#
         try Data(legacy.utf8).write(to: url)
-        let repository = PresetRepository(url: url)
+        let legacySettings = ProfileShootingSettings(capturePriority: .balanced, shutterDelayEnabled: true,
+                                                     shutterDelayMilliseconds: 250)
+        let repository = PresetRepository(url: url, legacyShootingSettings: legacySettings)
         XCTAssertEqual(repository.selected.number, 3)
         XCTAssertEqual(repository.selected.parameters.contrast, 40)
         XCTAssertEqual(repository.selected.parameters.redWeight, 0.5)
         XCTAssertEqual(repository.selected.parameters.grain, .initial)
+        XCTAssertEqual(repository.state.version, PresetState.currentVersion)
+        XCTAssertEqual(repository.state.presets.map(\.shootingSettings), [legacySettings, legacySettings])
+        let reopened = PresetRepository(url: url)
+        XCTAssertEqual(reopened.selected.number, 3)
+        XCTAssertEqual(reopened.selected.shootingSettings, legacySettings)
+    }
+
+    func testShootingSettingsPersistSeparatelyForEachProfile() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let repository = PresetRepository(url: url)
+        let aa = ProfileShootingSettings(capturePriority: .balanced, grainPreviewEnabled: true,
+                                         shutterDelayEnabled: true, shutterDelayMilliseconds: 210,
+                                         flashEnabled: true)
+        repository.save(.initialAA, for: 0, shootingSettings: aa)
+
+        let created = try XCTUnwrap(repository.create())
+        XCTAssertEqual(created.shootingSettings, .initial)
+        let other = ProfileShootingSettings(shutterDelayEnabled: true, shutterDelayMilliseconds: 1_000)
+        repository.save(created.parameters, for: created.number, shootingSettings: other)
+        XCTAssertTrue(repository.rename(created.number, to: 5))
+
+        let reopened = PresetRepository(url: url)
+        XCTAssertEqual(reopened.selected.number, 5)
+        XCTAssertEqual(reopened.selected.shootingSettings, other)
+        XCTAssertTrue(reopened.select(0))
+        XCTAssertEqual(reopened.selected.shootingSettings, aa)
+        reopened.save(.initialAA, for: 0)
+        XCTAssertEqual(reopened.selected.shootingSettings, aa)
+        XCTAssertEqual(reopened.create()?.shootingSettings, .initial)
+    }
+
+    func testLegacyGlobalSettingsTransferToAAWhenThereIsNoPresetFile() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let legacySettings = ProfileShootingSettings(capturePriority: .balanced, shutterDelayEnabled: true,
+                                                     shutterDelayMilliseconds: 600)
+        let repository = PresetRepository(url: url, legacyShootingSettings: legacySettings)
+        XCTAssertEqual(repository.selected.shootingSettings, legacySettings)
+        XCTAssertEqual(repository.create()?.shootingSettings, .initial)
+        let reopened = PresetRepository(url: url)
+        XCTAssertTrue(reopened.select(0))
+        XCTAssertEqual(reopened.selected.shootingSettings, legacySettings)
     }
 
     func testGrainBypassPreviewSwitchCompareAndSeed() throws {
