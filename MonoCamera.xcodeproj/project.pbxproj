@@ -13,6 +13,9 @@
 		B00000000000000000000003 /* CameraError.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000003 /* CameraError.swift */; };
 		B00000000000000000000004 /* CameraController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000004 /* CameraController.swift */; };
 		B00000000000000000000040 /* CameraLens.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000040 /* CameraLens.swift */; };
+		B00000000000000000000041 /* PrivacyPolicyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000041 /* PrivacyPolicyView.swift */; };
+		B00000000000000000000042 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000042 /* PrivacyInfo.xcprivacy */; };
+		B00000000000000000000043 /* PRIVACY.md in Resources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000043 /* PRIVACY.md */; };
 		B00000000000000000000005 /* FilterParameters.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000005 /* FilterParameters.swift */; };
 		B00000000000000000000006 /* FilterEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000006 /* FilterEngine.swift */; };
 		B00000000000000000000007 /* MetalPreviewRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000007 /* MetalPreviewRenderer.swift */; };
@@ -56,6 +59,9 @@
 		C00000000000000000000003 /* CameraError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraError.swift; sourceTree = "<group>"; };
 		C00000000000000000000004 /* CameraController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraController.swift; sourceTree = "<group>"; };
 		C00000000000000000000040 /* CameraLens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraLens.swift; sourceTree = "<group>"; };
+		C00000000000000000000041 /* PrivacyPolicyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivacyPolicyView.swift; sourceTree = "<group>"; };
+		C00000000000000000000042 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		C00000000000000000000043 /* PRIVACY.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = PRIVACY.md; sourceTree = "<group>"; };
 		C00000000000000000000005 /* FilterParameters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilterParameters.swift; sourceTree = "<group>"; };
 		C00000000000000000000006 /* FilterEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilterEngine.swift; sourceTree = "<group>"; };
 		C00000000000000000000007 /* MetalPreviewRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalPreviewRenderer.swift; sourceTree = "<group>"; };
@@ -108,6 +114,7 @@
 				D00000000000000000000002 /* MonoCamera */,
 				D00000000000000000000003 /* MonoCameraTests */,
 				D00000000000000000000005 /* Products */,
+				C00000000000000000000043 /* PRIVACY.md */,
 			);
 			sourceTree = "<group>";
 		};
@@ -115,6 +122,7 @@
 			isa = PBXGroup;
 			children = (
 				C00000000000000000000013 /* Assets.xcassets */,
+				C00000000000000000000042 /* PrivacyInfo.xcprivacy */,
 				D00000000000000000000010 /* App */,
 				D00000000000000000000011 /* Camera */,
 				D00000000000000000000012 /* Filters */,
@@ -208,6 +216,7 @@
 				C00000000000000000000011 /* CameraView.swift */,
 				C00000000000000000000039 /* ProfileLevelsView.swift */,
 				C00000000000000000000038 /* ProfileEditorView.swift */,
+				C00000000000000000000041 /* PrivacyPolicyView.swift */,
 				C00000000000000000000037 /* FilmGrainControls.swift */,
 				C00000000000000000000036 /* DoubleExposureEditorView.swift */,
 				C00000000000000000000035 /* CameraUIStyle.swift */,
@@ -300,6 +309,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				B00000000000000000000013 /* Assets.xcassets in Resources */,
+				B00000000000000000000042 /* PrivacyInfo.xcprivacy in Resources */,
+				B00000000000000000000043 /* PRIVACY.md in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -327,6 +338,7 @@
 				B00000000000000000000039 /* ProfileLevelsView.swift in Sources */,
 				2BC6CCF430BEE05E003879B2 /* MonochromeToggleStyle.swift in Sources */,
 				B00000000000000000000038 /* ProfileEditorView.swift in Sources */,
+				B00000000000000000000041 /* PrivacyPolicyView.swift in Sources */,
 				B00000000000000000000037 /* FilmGrainControls.swift in Sources */,
 				B00000000000000000000036 /* DoubleExposureEditorView.swift in Sources */,
 				B00000000000000000000035 /* CameraUIStyle.swift in Sources */,

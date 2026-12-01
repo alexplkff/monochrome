@@ -324,6 +324,13 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(invalid.safeStrength, 0)
     }
 
+    func testGrainLabelsPreserveStoredIdentifiers() throws {
+        let stored = Data(#"["kodak","ilford","fujifilm"]"#.utf8)
+        let brands = try JSONDecoder().decode([GrainBrand].self, from: stored)
+        XCTAssertEqual(brands.map(\.label), ["KDK", "LFRD", "FFLM"])
+        XCTAssertEqual(try JSONEncoder().encode(brands), stored)
+    }
+
     func testLegacyPresetFileRetainsExistingToneValues() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }

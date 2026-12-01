@@ -6,6 +6,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     @Binding var exposurePhoto: PhotosPickerItem?
     let isLoadingPhoto: Bool
     @State private var profileToRename: FilterPreset?
+    @State private var showsPrivacyPolicy = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -59,6 +60,9 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                 model.setProfileName(name, for: preset.number)
             }
             .presentationDetents([.medium])
+        }
+        .sheet(isPresented: $showsPrivacyPolicy) {
+            PrivacyPolicyView()
         }
     }
 
@@ -162,6 +166,10 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                         }
                     }
                 }
+            }
+            Divider()
+            Button("Политика конфиденциальности", systemImage: "hand.raised") {
+                showsPrivacyPolicy = true
             }
         } label: {
             HStack(spacing: CameraUIStyle.Camera.profileLabelSpacing) {

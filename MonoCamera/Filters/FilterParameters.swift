@@ -5,9 +5,9 @@ enum GrainBrand: String, Codable, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .kodak: "Kodak"
-        case .ilford: "Ilford"
-        case .fujifilm: "Fujifilm"
+        case .kodak: "KDK"
+        case .ilford: "LFRD"
+        case .fujifilm: "FFLM"
         }
     }
     var index: Float { Float(Self.allCases.firstIndex(of: self)!) }
