@@ -85,11 +85,25 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                 .accessibilityLabel("Настроить двойную экспозицию")
             }
             if isLoadingPhoto || model.isPreparingExposure { ProgressView().tint(CameraUIStyle.Palette.foreground) }
+            flashControl
         }
         .font(CameraUIStyle.Typography.captureMode)
         .foregroundStyle(CameraUIStyle.Palette.foreground)
         .padding(.horizontal, CameraUIStyle.Camera.sideInset)
         .frame(height: CameraUIStyle.Camera.modeRowHeight)
+    }
+
+    private var flashControl: some View {
+        let enabled = model.flashSupported && model.flashEnabled
+        return Button { model.toggleFlash() } label: {
+            Image(systemName: enabled ? "bolt.fill" : "bolt.slash")
+                .foregroundStyle(enabled ? CameraUIStyle.Palette.flash : CameraUIStyle.Palette.foreground)
+                .frame(width: CameraUIStyle.Camera.modeRowHeight, height: CameraUIStyle.Camera.modeRowHeight)
+                .contentShape(Rectangle())
+        }
+        .disabled(!model.flashSupported || !model.cameraReady || model.isCapturing || model.isSwitchingLens)
+        .accessibilityLabel("Вспышка")
+        .accessibilityValue(model.flashSupported ? (enabled ? "Включена" : "Выключена") : "Недоступна")
     }
 
     private var photoIcon: some View {

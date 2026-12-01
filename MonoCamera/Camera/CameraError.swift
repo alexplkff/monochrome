@@ -24,6 +24,7 @@ struct FocusPointMapper {
 enum CameraError: LocalizedError, Sendable {
     case permissionDenied
     case unavailable
+    case flashUnavailable
     case configurationFailed
     case invalidPhoto
     case photoProcessingFailed
@@ -35,6 +36,7 @@ enum CameraError: LocalizedError, Sendable {
         switch self {
         case .permissionDenied: "Разрешите доступ к камере в настройках iPhone."
         case .unavailable: "Камера сейчас недоступна."
+        case .flashUnavailable: "Вспышка сейчас недоступна. Выключите её или попробуйте позже."
         case .configurationFailed: "Не удалось настроить камеру."
         case .invalidPhoto, .photoProcessingFailed: "Не удалось обработать снимок."
         case .libraryPermissionDenied: "Разрешите добавление фото в медиатеку."

@@ -13,6 +13,9 @@ protocol CameraScreenModel: ObservableObject {
     var pendingPhotoCount: Int { get }
     var isSaveQueueFull: Bool { get }
     var cameraReady: Bool { get }
+    var flashSupported: Bool { get }
+    var flashEnabled: Bool { get }
+    var capturePriority: CapturePriority { get set }
     var exposureBias: Float { get }
     var exposureRange: ClosedRange<Float> { get }
     var availableLenses: [CameraLens] { get }
@@ -46,6 +49,7 @@ protocol CameraScreenModel: ObservableObject {
     func reset()
     func save()
     func cancel()
+    func toggleFlash()
     func shutter()
     func setExposureEnabled(_ enabled: Bool)
     func updateExposureSettings(_ update: (inout DoubleExposureSettings) -> Void)

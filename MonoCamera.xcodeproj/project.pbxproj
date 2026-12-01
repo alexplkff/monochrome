@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		2BC6CCF430BEE05E003879B2 /* MonochromeToggleStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BC6CCF330BEE05A003879B2 /* MonochromeToggleStyle.swift */; };
 		B00000000000000000000001 /* MonoCameraApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000001 /* MonoCameraApp.swift */; };
 		B00000000000000000000002 /* CameraViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000002 /* CameraViewModel.swift */; };
 		B00000000000000000000003 /* CameraError.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000003 /* CameraError.swift */; };
@@ -48,6 +49,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		2BC6CCF330BEE05A003879B2 /* MonochromeToggleStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonochromeToggleStyle.swift; sourceTree = "<group>"; };
 		C00000000000000000000001 /* MonoCameraApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonoCameraApp.swift; sourceTree = "<group>"; };
 		C00000000000000000000002 /* CameraViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraViewModel.swift; sourceTree = "<group>"; };
 		C00000000000000000000003 /* CameraError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraError.swift; sourceTree = "<group>"; };
@@ -199,6 +201,7 @@
 		D00000000000000000000016 /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				2BC6CCF330BEE05A003879B2 /* MonochromeToggleStyle.swift */,
 				C00000000000000000000011 /* CameraView.swift */,
 				C00000000000000000000039 /* ProfileLevelsView.swift */,
 				C00000000000000000000038 /* ProfileEditorView.swift */,
@@ -318,6 +321,7 @@
 				B00000000000000000000010 /* PhotoLibraryService.swift in Sources */,
 				B00000000000000000000011 /* CameraView.swift in Sources */,
 				B00000000000000000000039 /* ProfileLevelsView.swift in Sources */,
+				2BC6CCF430BEE05E003879B2 /* MonochromeToggleStyle.swift in Sources */,
 				B00000000000000000000038 /* ProfileEditorView.swift in Sources */,
 				B00000000000000000000037 /* FilmGrainControls.swift in Sources */,
 				B00000000000000000000036 /* DoubleExposureEditorView.swift in Sources */,

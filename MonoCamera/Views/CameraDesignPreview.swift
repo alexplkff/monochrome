@@ -25,6 +25,8 @@ final class CameraDesignModel: CameraScreenModel {
     @Published var editorVisible = false
     @Published var errorMessage = ""
     @Published var showsError = false
+    @Published private(set) var flashEnabled = false
+    @Published var capturePriority: CapturePriority = .quality
     @Published private(set) var exposureBias: Float = 0
     @Published private(set) var selectedLens: CameraLens = .wide
     @Published private(set) var grainPreviewEnabled = false
@@ -39,6 +41,7 @@ final class CameraDesignModel: CameraScreenModel {
     let pendingPhotoCount = 0
     let isSaveQueueFull = false
     let cameraReady = true
+    let flashSupported = true
     let exposureRange: ClosedRange<Float> = -2...2
     let availableLenses = CameraLens.allCases
     let isSwitchingLens = false
@@ -124,6 +127,7 @@ final class CameraDesignModel: CameraScreenModel {
         editorVisible = false
     }
 
+    func toggleFlash() { flashEnabled.toggle() }
     func shutter() { if exposureEnabled { hasExposureFirst.toggle() } }
     func setExposureEnabled(_ enabled: Bool) { exposureEnabled = enabled }
     func updateExposureSettings(_ update: (inout DoubleExposureSettings) -> Void) { update(&exposureSettings) }

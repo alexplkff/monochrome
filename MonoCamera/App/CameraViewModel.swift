@@ -5,6 +5,8 @@ import CoreImage
 
 @MainActor
 final class CameraViewModel: ObservableObject {
+    private static let capturePriorityKey = "camera.capturePriority"
+
     @Published private(set) var presets: [FilterPreset]
     @Published private(set) var selectedNumber: Int
     @Published private(set) var draft: FilterParameters
@@ -15,6 +17,11 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var pendingPhotoCount = 0
     @Published private(set) var isSaveQueueFull = false
     @Published private(set) var cameraReady = false
+    @Published private(set) var flashSupported = false
+    @Published private(set) var flashEnabled = false
+    @Published var capturePriority: CapturePriority {
+        didSet { UserDefaults.standard.set(capturePriority.rawValue, forKey: Self.capturePriorityKey) }
+    }
     @Published private(set) var exposureBias: Float = 0
     @Published private(set) var exposureRange: ClosedRange<Float> = -2...2
     @Published private(set) var availableLenses: [CameraLens] = [.wide]
@@ -57,6 +64,8 @@ final class CameraViewModel: ObservableObject {
     }
 
     init() {
+        self.capturePriority = UserDefaults.standard.string(forKey: Self.capturePriorityKey)
+            .flatMap(CapturePriority.init(rawValue:)) ?? .quality
         let repository = PresetRepository()
         self.repository = repository
         self.presets = repository.state.presets.sorted(by: { $0.number < $1.number })
@@ -87,6 +96,9 @@ final class CameraViewModel: ObservableObject {
         renderer?.update(parameters: draft)
         self.controller?.onStateChange = { [weak self] ready in
             Task { @MainActor in self?.cameraReady = ready }
+        }
+        self.controller?.onFlashSupportChange = { [weak self] supported in
+            self?.flashSupported = supported
         }
         self.controller?.onExposureRange = { [weak self] range in
             Task { @MainActor in
@@ -392,13 +404,18 @@ final class CameraViewModel: ObservableObject {
         publishPreview()
     }
 
+    func toggleFlash() {
+        guard flashSupported, cameraReady, !isCapturing, !isSwitchingLens else { return }
+        flashEnabled.toggle()
+    }
+
     func shutter() {
         guard canShutter, let controller, let reservation = photoQueue.beginCapture() else { return }
         let snapshot = draft
         let usingExposure = exposureEnabled
         let firstCapture = !hasExposureFirst
         let settings = exposureSettings
-        controller.capture { [weak self] result in
+        controller.capture(priority: capturePriority, flashEnabled: flashSupported && flashEnabled) { [weak self] result in
             guard let self else { return }
             switch result {
             case .failure(let error):

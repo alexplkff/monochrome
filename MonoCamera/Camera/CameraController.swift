@@ -1,6 +1,18 @@
 import AVFoundation
 import Foundation
 
+enum CapturePriority: String, Sendable {
+    case quality
+    case balanced
+
+    var photoQualityPrioritization: AVCapturePhotoOutput.QualityPrioritization {
+        switch self {
+        case .quality: .quality
+        case .balanced: .balanced
+        }
+    }
+}
+
 enum CameraLens: String, CaseIterable, Identifiable, Sendable {
     case ultraWide
     case wide
@@ -53,6 +65,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     var onStateChange: ((Bool) -> Void)?
     var onExposureRange: ((ClosedRange<Float>) -> Void)?
     var onLensesAvailable: (([CameraLens], CameraLens) -> Void)?
+    var onFlashSupportChange: (@MainActor (Bool) -> Void)?
     var onHistogram: (([[Float]]) -> Void)?
     @MainActor private var pendingExposureUpdate: DispatchWorkItem?
 
@@ -86,6 +99,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 }
             }
             if !self.session.isRunning { self.session.startRunning() }
+            self.publishFlashSupport()
             DispatchQueue.main.async { completion(self.session.isRunning ? nil : CameraError.unavailable) }
         }
     }
@@ -193,14 +207,29 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             guard self.wantsRunning else { return }
             if !self.session.isRunning { self.session.startRunning() }
             let ready = self.session.isRunning
+            self.publishFlashSupport()
             DispatchQueue.main.async { self.onStateChange?(ready) }
         }
     }
 
-    func capture(completion: @escaping (Result<Data, Error>) -> Void) {
+    private var supportsFlash: Bool {
+        photoOutput.supportedFlashModes.contains(.on)
+    }
+
+    private func publishFlashSupport() {
+        let supported = supportsFlash
+        DispatchQueue.main.async { self.onFlashSupportChange?(supported) }
+    }
+
+    func capture(priority: CapturePriority, flashEnabled: Bool,
+                 completion: @escaping (Result<Data, Error>) -> Void) {
         sessionQueue.async {
             guard self.session.isRunning else {
                 DispatchQueue.main.async { completion(.failure(CameraError.unavailable)) }
+                return
+            }
+            if flashEnabled, !self.supportsFlash || self.captureDevice?.isFlashAvailable != true {
+                DispatchQueue.main.async { completion(.failure(CameraError.flashUnavailable)) }
                 return
             }
             let format: [String: Any]
@@ -210,9 +239,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 format = [AVVideoCodecKey: AVVideoCodecType.jpeg]
             }
             let settings = AVCapturePhotoSettings(format: format)
-            settings.photoQualityPrioritization = .balanced
+            let requestedPriority = priority.photoQualityPrioritization
+            let maximumPriority = self.photoOutput.maxPhotoQualityPrioritization
+            settings.photoQualityPrioritization = requestedPriority.rawValue <= maximumPriority.rawValue
+                ? requestedPriority : maximumPriority
+            settings.flashMode = flashEnabled ? .on : .off
+
             let identifier = settings.uniqueID
-            let delegate = PhotoDelegate { [weak self] result in
+            let delegate = PhotoDelegate(requiresFlash: flashEnabled) { [weak self] result in
                 guard let self else { return }
                 self.sessionQueue.async {
                     self.captures.removeValue(forKey: identifier)
@@ -275,6 +309,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 self.captureDevice = device
                 self.applyPortraitRotation()
                 self.renderer.clear()
+                self.publishFlashSupport()
                 DispatchQueue.main.async {
                     self.onExposureRange?(range)
                     completion(nil)
@@ -318,6 +353,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         session.addInput(input)
         session.addOutput(video)
         session.addOutput(photoOutput)
+        photoOutput.maxPhotoQualityPrioritization = .quality
         applyPortraitRotation()
     }
 
@@ -406,10 +442,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 }
 
 private final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
+    private let requiresFlash: Bool
     private let completion: (Result<Data, Error>) -> Void
     private var result: Result<Data, Error>?
 
-    init(completion: @escaping (Result<Data, Error>) -> Void) {
+    init(requiresFlash: Bool, completion: @escaping (Result<Data, Error>) -> Void) {
+        self.requiresFlash = requiresFlash
         self.completion = completion
     }
 
@@ -427,8 +465,13 @@ private final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
                      error: Error?) {
         // Release the camera only after its terminal callback, including late capture errors.
         // Rendering and PhotoKit writes run independently after this completion.
-        if let error { completion(.failure(error)) }
-        else { completion(result ?? .failure(CameraError.invalidPhoto)) }
+        if let error {
+            completion(.failure(error))
+        } else if requiresFlash && !resolvedSettings.isFlashEnabled {
+            completion(.failure(CameraError.flashUnavailable))
+        } else {
+            completion(result ?? .failure(CameraError.invalidPhoto))
+        }
         result = nil
     }
 }

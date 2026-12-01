@@ -52,6 +52,7 @@ struct FilmGrainControls: View {
             Toggle("Предпросмотр зерна", isOn: $previewEnabled)
                 .font(CameraUIStyle.Typography.body)
                 .tint(CameraUIStyle.Palette.foreground)
+                .toggleStyle(MonochromeToggleStyle())
             Text("При силе выше 0% зерно сохраняется на фото, даже если предпросмотр выключен.")
                 .font(CameraUIStyle.Typography.caption)
                 .foregroundStyle(CameraUIStyle.Palette.muted)

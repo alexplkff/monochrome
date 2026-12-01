@@ -23,6 +23,8 @@ enum CameraUIStyle {
         static let focusBackground = Color.black.opacity(0.7)
         /// Цвет рамки фокуса и подписи AE/AF LOCK.
         static let focus = Color.yellow
+        /// Цвет значка принудительной вспышки на панели камеры.
+        static let flash = Color.yellow
         /// Фон графика уровней.
         static let graphBackground = Color(white: 0.16)
         /// Цвет линий сетки графика.
@@ -93,7 +95,7 @@ enum CameraUIStyle {
         static let sideInset: CGFloat = 24
         /// Боковой отступ нижнего ряда с кнопкой спуска.
         static let shutterRowInset: CGFloat = 32
-        /// Высота строки режима, также ширина и высота кнопок импортирования и наложения.
+        /// Высота строки режима и размер кнопок вспышки, импортирования и наложения.
         static let modeRowHeight: CGFloat = 40
         /// Высота строки выбора профиля и статуса сохранения.
         static let profileRowHeight: CGFloat = 44

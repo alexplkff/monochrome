@@ -28,6 +28,19 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
             .padding(.bottom, CameraUIStyle.Editor.profileHeaderBottomInset)
             ScrollView {
                 VStack(spacing: CameraUIStyle.Editor.profileSpacing) {
+                    HStack {
+                        Text("Приоритет съёмки")
+                            .accessibilityHidden(true)
+                        Spacer()
+                        Picker("Приоритет съёмки", selection: $model.capturePriority) {
+                            Text("Качество").tag(CapturePriority.quality)
+                            Text("Баланс").tag(CapturePriority.balanced)
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .tint(CameraUIStyle.Palette.foreground)
+                    }
+                    .font(CameraUIStyle.Typography.body)
                     FilmGrainControls(
                         settings: model.draft.grain,
                         previewEnabled: Binding(get: { model.grainPreviewEnabled }, set: model.setGrainPreview),
