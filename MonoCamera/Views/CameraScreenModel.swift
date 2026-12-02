@@ -28,6 +28,12 @@ protocol CameraScreenModel: ObservableObject {
     var exposureFailures: [ExposureRecord] { get }
     var isPreparingExposure: Bool { get }
     var exposureControlsVisible: Bool { get set }
+    var drawEnabled: Bool { get }
+    var drawSummary: String? { get }
+    var canRollDraw: Bool { get }
+    var drawAwaitingShot: Bool { get }
+    var canResumeDraw: Bool { get }
+    var isApplyingDraw: Bool { get }
     var canShutter: Bool { get }
     var samplePhotoAction: (() -> Void)? { get }
 
@@ -51,6 +57,8 @@ protocol CameraScreenModel: ObservableObject {
     func cancel()
     func toggleFlash()
     func shutter()
+    func setDrawEnabled(_ enabled: Bool)
+    func rollDraw()
     func setExposureEnabled(_ enabled: Bool)
     func updateExposureSettings(_ update: (inout DoubleExposureSettings) -> Void)
     func importExposureFirst(_ data: Data) async

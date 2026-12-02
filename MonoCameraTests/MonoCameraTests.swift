@@ -11,6 +11,60 @@ import UniformTypeIdentifiers
 #endif
 
 final class MonoCameraTests: XCTestCase, @unchecked Sendable {
+    func testCameraDrawUsesHardwareStopsAndKeepsProfileChannelMixAndLevels() throws {
+        var base = FilterParameters(redWeight: 0.8, greenWeight: 0.1, blueWeight: 0.1, contrast: -10)
+        base.redLevels.set(1, to: 0.34)
+        let limits = DrawExposureLimits(minSeconds: 0.12, maxSeconds: 0.13, minISO: 190, maxISO: 470)
+        for _ in 0..<32 {
+            let draw = CameraDraw.random(base: base, limits: limits, supportsGrain: true)
+            let exposure = try XCTUnwrap(draw.exposure)
+            XCTAssertEqual(exposure.seconds, 1/8)
+            XCTAssertTrue([200, 400].contains(exposure.iso))
+            XCTAssertEqual(draw.parameters.normalizedWeights, base.normalizedWeights)
+            XCTAssertEqual(draw.parameters.redLevels, base.redLevels)
+            XCTAssertTrue((-99...100).contains(draw.parameters.contrast))
+            XCTAssertEqual(draw.parameters.grain.safeStrength, draw.parameters.grain.strength)
+            XCTAssertEqual(draw.parameters.grain.safeISO, draw.parameters.grain.iso)
+            XCTAssertTrue(draw.summary.contains("1/8 с · ISO \(Int(exposure.iso))"))
+        }
+    }
+
+    func testCameraDrawHandlesMissingOrInvalidCapabilities() {
+        var base = FilterParameters.initialAA
+        base.grain.strength = 85
+        let invalidLimits: [DrawExposureLimits?] = [
+            nil,
+            .init(minSeconds: .nan, maxSeconds: 1, minISO: 50, maxISO: 400),
+            .init(minSeconds: 0.1, maxSeconds: 0.01, minISO: 50, maxISO: 400),
+            .init(minSeconds: 0.1, maxSeconds: 1, minISO: -1, maxISO: 400)
+        ]
+        for limits in invalidLimits {
+            let draw = CameraDraw.random(base: base, limits: limits, supportsGrain: false)
+            XCTAssertNil(draw.exposure)
+            XCTAssertEqual(draw.parameters.grain.strength, 0)
+            XCTAssertFalse(draw.summary.contains("ISO"))
+        }
+        let fixed = DrawExposureLimits(minSeconds: 0.07, maxSeconds: 0.07, minISO: 129, maxISO: 129)
+        let draw = CameraDraw.random(base: base, limits: fixed, supportsGrain: false)
+        XCTAssertEqual(draw.exposure, DrawExposure(seconds: 0.07, iso: 129))
+    }
+
+    func testCameraDrawRoundKeepsItsSettingsWhenCompleted() throws {
+        var params = FilterParameters.initialAA
+        params.contrast = 23
+        params.grain = GrainSettings(brand: .ilford, iso: 1600, strength: 40)
+        let draw = CameraDraw(parameters: params, exposure: DrawExposure(seconds: 1/8, iso: 200))
+        let pending = CameraDrawRound(draw: draw, lens: .telephoto)
+        var round = try JSONDecoder().decode(CameraDrawRound.self, from: JSONEncoder().encode(pending))
+        XCTAssertEqual(round, pending)
+        XCTAssertEqual(draw.summary, "1/8 с · ISO 200 · Контраст +23 · Зерно LFRD ISO 1600 · 40%")
+        XCTAssertFalse(round.hasCaptured)
+        round.recordCapture()
+        XCTAssertTrue(round.hasCaptured)
+        XCTAssertEqual(round.draw, draw)
+        XCTAssertFalse(CameraDrawRound(draw: draw).hasCaptured)
+    }
+
     func testLensZoomFactorsUseTheMainCameraAsOneTimes() {
         for telephoto in [3.0, 4.0, 5.0] {
             let factors = CameraLens.zoomFactors(

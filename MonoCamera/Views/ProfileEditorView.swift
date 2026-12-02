@@ -17,6 +17,9 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
                 }
                 .disabled(!model.canShutter)
                 .accessibilityLabel("Снять фото с текущими настройками")
+                .background {
+                    VolumeButtonShutter(isEnabled: model.canShutter && !model.showsError, shutter: model.shutter)
+                }
                 .padding(.trailing, CameraUIStyle.Editor.headerButtonSpacing)
                 Button("Cancel") { model.cancel() }
                 Button("Save") { model.save() }

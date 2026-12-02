@@ -1,6 +1,6 @@
 import Foundation
 
-enum CameraLens: CaseIterable, Hashable, Sendable {
+enum CameraLens: String, Codable, CaseIterable, Sendable {
     case ultraWide
     case wide
     case telephoto

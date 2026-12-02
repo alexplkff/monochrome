@@ -34,11 +34,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var captures: [Int64: PhotoDelegate] = [:]
     private var histogramFrames = 0
     private var exposureLocked = false
+    private var usesDrawExposure = false
+    private var pendingDraw: (id: UUID, completion: (Result<Void, Error>) -> Void)?
     private var lastFocusPoint: CGPoint?
     private var pendingExposureRelock: DispatchWorkItem?
     private var observers: [NSObjectProtocol] = []
     var onStateChange: ((Bool) -> Void)?
     var onExposureRange: ((ClosedRange<Float>) -> Void)?
+    var onDrawExposureLimits: (@MainActor (DrawExposureLimits?) -> Void)?
     var onLensesAvailable: (([CameraLensOption], CameraLens) -> Void)?
     var onFlashSupportChange: (@MainActor (Bool) -> Void)?
     var onHistogram: (([[Float]]) -> Void)?
@@ -51,6 +54,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         observers.append(center.addObserver(forName: AVCaptureSession.wasInterruptedNotification,
                                             object: session, queue: nil) { [weak self] _ in
             DispatchQueue.main.async { self?.onStateChange?(false) }
+            self?.sessionQueue.async { [weak self] in self?.cancelPendingDraw() }
         })
         for name in [AVCaptureSession.interruptionEndedNotification, AVCaptureSession.runtimeErrorNotification] {
             observers.append(center.addObserver(forName: name, object: session, queue: nil) { [weak self] _ in
@@ -75,6 +79,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             }
             if !self.session.isRunning { self.session.startRunning() }
             self.publishFlashSupport()
+            self.publishDrawExposureLimits()
             DispatchQueue.main.async { completion(self.session.isRunning ? nil : CameraError.unavailable) }
         }
     }
@@ -86,6 +91,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             self.lastFocusPoint = nil
             self.pendingExposureRelock?.cancel()
             self.pendingExposureRelock = nil
+            self.cancelPendingDraw()
             if self.session.isRunning { self.session.stopRunning() }
             self.restoreAutomaticFocusAndExposure()
         }
@@ -101,16 +107,18 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 try device.lockForConfiguration()
                 defer { device.unlockForConfiguration() }
                 guard device.isFocusPointOfInterestSupported,
-                      device.isExposurePointOfInterestSupported,
                       device.isFocusModeSupported(.autoFocus),
-                      device.isExposureModeSupported(lock ? .autoExpose : .continuousAutoExposure) else {
+                      self.usesDrawExposure || (device.isExposurePointOfInterestSupported &&
+                          device.isExposureModeSupported(lock ? .autoExpose : .continuousAutoExposure)) else {
                     DispatchQueue.main.async { completion(CameraError.configurationFailed) }
                     return
                 }
                 device.focusPointOfInterest = point
-                device.exposurePointOfInterest = point
                 device.focusMode = .autoFocus
-                device.exposureMode = lock ? .autoExpose : .continuousAutoExposure
+                if !self.usesDrawExposure {
+                    device.exposurePointOfInterest = point
+                    device.exposureMode = lock ? .autoExpose : .continuousAutoExposure
+                }
                 self.pendingExposureRelock?.cancel()
                 self.pendingExposureRelock = nil
                 self.exposureLocked = lock
@@ -133,6 +141,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             if device.isExposureModeSupported(.continuousAutoExposure) {
                 device.exposureMode = .continuousAutoExposure
             }
+            if usesDrawExposure {
+                resetDrawFrameDurations(on: device)
+                usesDrawExposure = false
+            }
         } catch {
             NSLog("Could not restore automatic focus and exposure: %@", String(describing: error))
         }
@@ -142,7 +154,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     func setExposureBias(_ bias: Float) {
         pendingExposureUpdate?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, let device = self.captureDevice else { return }
+            guard let self, !self.usesDrawExposure, let device = self.captureDevice else { return }
             let value = min(device.maxExposureTargetBias, max(device.minExposureTargetBias, bias))
             do {
                 try device.lockForConfiguration()
@@ -154,7 +166,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                     device.exposureMode = .continuousAutoExposure
                     self.pendingExposureRelock?.cancel()
                     let relock = DispatchWorkItem { [weak self, weak device] in
-                        guard let self, let device, self.exposureLocked,
+                        guard let self, let device, self.exposureLocked, !self.usesDrawExposure,
                               self.captureDevice === device else { return }
                         do {
                             try device.lockForConfiguration()
@@ -180,9 +192,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private func resumeAfterInterruption() {
         sessionQueue.async {
             guard self.wantsRunning else { return }
+            self.cancelPendingDraw()
             if !self.session.isRunning { self.session.startRunning() }
             let ready = self.session.isRunning
             self.publishFlashSupport()
+            self.publishDrawExposureLimits()
             DispatchQueue.main.async { self.onStateChange?(ready) }
         }
     }
@@ -196,11 +210,102 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         DispatchQueue.main.async { self.onFlashSupportChange?(supported) }
     }
 
+    private func publishDrawExposureLimits() {
+        let limits = captureDevice.flatMap(Self.drawExposureLimits)
+        DispatchQueue.main.async { self.onDrawExposureLimits?(limits) }
+    }
+
+    private static func drawExposureLimits(for device: AVCaptureDevice) -> DrawExposureLimits? {
+        let format = device.activeFormat
+        let minSeconds = format.minExposureDuration.seconds
+        let maxSeconds = format.maxExposureDuration.seconds
+        guard device.isExposureModeSupported(.custom), minSeconds.isFinite, minSeconds > 0,
+              maxSeconds.isFinite, minSeconds <= maxSeconds,
+              format.minISO.isFinite, format.maxISO.isFinite,
+              format.minISO > 0, format.minISO <= format.maxISO else { return nil }
+        return DrawExposureLimits(minSeconds: minSeconds, maxSeconds: maxSeconds,
+                                  minISO: format.minISO, maxISO: format.maxISO)
+    }
+
+    func applyDrawExposure(_ exposure: DrawExposure?, completion: @escaping (Result<Void, Error>) -> Void) {
+        sessionQueue.async {
+            self.cancelPendingDraw()
+            if exposure == nil && !self.usesDrawExposure {
+                DispatchQueue.main.async { completion(.success(())) }
+                return
+            }
+            guard let device = self.captureDevice else {
+                DispatchQueue.main.async { completion(.failure(CameraError.unavailable)) }
+                return
+            }
+            do {
+                try device.lockForConfiguration()
+                defer { device.unlockForConfiguration() }
+                guard let exposure else {
+                    if let point = self.lastFocusPoint, device.isExposurePointOfInterestSupported {
+                        device.exposurePointOfInterest = point
+                    }
+                    let mode: AVCaptureDevice.ExposureMode = self.exposureLocked && device.isExposureModeSupported(.autoExpose)
+                        ? .autoExpose : .continuousAutoExposure
+                    guard device.isExposureModeSupported(mode) else { throw CameraError.configurationFailed }
+                    device.exposureMode = mode
+                    self.resetDrawFrameDurations(on: device)
+                    self.usesDrawExposure = false
+                    DispatchQueue.main.async { completion(.success(())) }
+                    return
+                }
+                guard self.session.isRunning, !self.session.isInterrupted else { throw CameraError.unavailable }
+                guard let limits = Self.drawExposureLimits(for: device),
+                      (limits.minSeconds...limits.maxSeconds).contains(exposure.seconds),
+                      (limits.minISO...limits.maxISO).contains(exposure.iso) else {
+                    throw CameraError.configurationFailed
+                }
+                let format = device.activeFormat
+                // Round to CMTime inside the inclusive native range even at a format boundary.
+                let rounded = CMTime(seconds: exposure.seconds, preferredTimescale: 1_000_000_000)
+                let duration = max(format.minExposureDuration, min(format.maxExposureDuration, rounded))
+                self.pendingExposureRelock?.cancel()
+                self.pendingExposureRelock = nil
+                self.usesDrawExposure = true
+                let id = UUID()
+                self.pendingDraw = (id, completion)
+                device.setExposureModeCustom(duration: duration, iso: exposure.iso) { _ in
+                    self.sessionQueue.async {
+                        guard self.pendingDraw?.id == id else { return }
+                        self.pendingDraw = nil
+                        let applied = self.session.isRunning && !self.session.isInterrupted && device.exposureMode == .custom
+                        DispatchQueue.main.async { completion(applied ? .success(()) : .failure(CameraError.unavailable)) }
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async { completion(.failure(error)) }
+            }
+        }
+    }
+
+    private func cancelPendingDraw() {
+        guard let pending = pendingDraw else { return }
+        pendingDraw = nil
+        DispatchQueue.main.async { pending.completion(.failure(CameraError.unavailable)) }
+    }
+
+    private func resetDrawFrameDurations(on device: AVCaptureDevice) {
+        // Long custom exposures can extend frame durations. Normal shooting uses the format defaults.
+        if #available(iOS 18, *), device.isAutoVideoFrameRateEnabled { return }
+        device.activeVideoMinFrameDuration = .invalid
+        device.activeVideoMaxFrameDuration = .invalid
+    }
+
     func capture(priority: CapturePriority, flashEnabled: Bool, rotationAngle: CGFloat,
                  completion: @escaping (Result<Data, Error>) -> Void) {
         sessionQueue.async {
             guard self.session.isRunning, let connection = self.photoOutput.connection(with: .video) else {
                 DispatchQueue.main.async { completion(.failure(CameraError.unavailable)) }
+                return
+            }
+            guard self.pendingDraw == nil,
+                  !self.usesDrawExposure || self.captureDevice?.exposureMode == .custom else {
+                DispatchQueue.main.async { completion(.failure(CameraError.configurationFailed)) }
                 return
             }
             if flashEnabled, !self.supportsFlash || self.captureDevice?.isFlashAvailable != true {
@@ -214,7 +319,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 format = [AVVideoCodecKey: AVVideoCodecType.jpeg]
             }
             let settings = AVCapturePhotoSettings(format: format)
-            let requestedPriority = priority.photoQualityPrioritization
+            // AVFoundation may override manual ISO and duration for multi-frame fusion at higher priorities.
+            let requestedPriority = self.usesDrawExposure ? .speed : priority.photoQualityPrioritization
             let maximumPriority = self.photoOutput.maxPhotoQualityPrioritization
             settings.photoQualityPrioritization = requestedPriority.rawValue <= maximumPriority.rawValue
                 ? requestedPriority : maximumPriority
@@ -245,7 +351,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     func switchLens(to lens: CameraLens, exposureBias: Float,
                     completion: @escaping (Error?) -> Void) {
         sessionQueue.async {
-            guard self.captures.isEmpty,
+            guard self.captures.isEmpty, !self.usesDrawExposure,
                   let device = self.devicesByLens[lens],
                   let previousInput = self.captureInput else {
                 DispatchQueue.main.async { completion(CameraError.unavailable) }
@@ -294,6 +400,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 self.applyPortraitPreviewRotation()
                 self.renderer.clear()
                 self.publishFlashSupport()
+                self.publishDrawExposureLimits()
                 DispatchQueue.main.async {
                     self.onExposureRange?(range)
                     completion(nil)

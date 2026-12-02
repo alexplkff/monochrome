@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 
 enum CameraPreviewScene: String {
-    case camera, profile, profileLive, grain, doubleExposure
+    case camera, profile, profileLive, grain, doubleExposure, draw
 
     static var launchScene: Self? {
         let arguments = ProcessInfo.processInfo.arguments
@@ -34,6 +34,13 @@ final class CameraDesignModel: CameraScreenModel {
     @Published var exposureControlsVisible = false
     @Published private(set) var focusPoint: CGPoint?
     @Published private(set) var focusLocked = false
+    @Published private(set) var drawEnabled = false
+    @Published private(set) var drawSummary: String?
+    @Published private(set) var drawAwaitingShot = false
+    private var unfinishedDrawSummary: String?
+    var canResumeDraw: Bool { drawSummary == nil && unfinishedDrawSummary != nil }
+    var canRollDraw: Bool { drawEnabled && !drawAwaitingShot }
+    let isApplyingDraw = false
 
     let isCapturing = false
     let isWaitingForShutter = false
@@ -67,6 +74,10 @@ final class CameraDesignModel: CameraScreenModel {
         }
         draft.grain.strength = 50
         presets[0].parameters = draft
+        if scene == .draw {
+            setDrawEnabled(true)
+            rollDraw()
+        }
     }
 
     func toggleEditor() { editorVisible ? cancel() : openEditor() }
@@ -146,7 +157,30 @@ final class CameraDesignModel: CameraScreenModel {
         shootingSettings.flashEnabled.toggle()
         save()
     }
-    func shutter() { if exposureEnabled { hasExposureFirst.toggle() } }
+    func setDrawEnabled(_ enabled: Bool) {
+        drawEnabled = enabled
+        if !enabled {
+            drawSummary = nil
+            drawAwaitingShot = false
+        }
+    }
+
+    func rollDraw() {
+        guard canRollDraw else { return }
+        let limits = DrawExposureLimits(minSeconds: 1 / 8000, maxSeconds: 1, minISO: 50, maxISO: 1600)
+        drawSummary = unfinishedDrawSummary ?? CameraDraw.random(base: draft, limits: limits, supportsGrain: true).summary
+        unfinishedDrawSummary = drawSummary
+        drawAwaitingShot = true
+    }
+
+    func shutter() {
+        if drawSummary != nil {
+            drawAwaitingShot = false
+            unfinishedDrawSummary = nil
+        } else if exposureEnabled {
+            hasExposureFirst.toggle()
+        }
+    }
     func setExposureEnabled(_ enabled: Bool) { exposureEnabled = enabled }
     func updateExposureSettings(_ update: (inout DoubleExposureSettings) -> Void) { update(&exposureSettings) }
     func importExposureFirst(_ data: Data) async { hasExposureFirst = true }
@@ -181,7 +215,7 @@ struct CameraDesignPreview: View {
     var body: some View {
         Group {
             switch scene {
-            case .camera:
+            case .camera, .draw:
                 CameraScreen(model: model) {
                     GeometryReader { geometry in
                         CameraSampleFrame()

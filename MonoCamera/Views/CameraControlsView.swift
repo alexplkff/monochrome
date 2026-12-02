@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 import PhotosUI
 
@@ -7,14 +8,18 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     let isLoadingPhoto: Bool
     @State private var profileToRename: FilterPreset?
     @State private var showsPrivacyPolicy = false
+    @State private var showsPhotoPicker = false
+
+    private var usingDrawSettings: Bool { model.drawSummary != nil || model.isApplyingDraw }
 
     var body: some View {
         VStack(spacing: 0) {
             captureModeControl
             HStack {
-                profileMenu
+                if !usingDrawSettings { profileMenu }
+                if model.drawEnabled { drawButton }
                 Spacer()
-                if !model.exposureFailures.isEmpty {
+                if !usingDrawSettings && !model.exposureFailures.isEmpty {
                     Button("Повторить: \(model.exposureFailures.count)") { model.exposureControlsVisible = true }
                         .font(CameraUIStyle.Typography.caption)
                         .foregroundStyle(CameraUIStyle.Palette.warning)
@@ -31,13 +36,20 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             }
             .padding(.horizontal, CameraUIStyle.Camera.sideInset)
             .frame(height: CameraUIStyle.Camera.profileRowHeight)
-            exposureControl
+            if usingDrawSettings {
+                drawSettings
+            } else {
+                exposureControl
+            }
             HStack {
                 Button { model.toggleEditor() } label: {
                     Image(systemName: "slider.horizontal.3")
                         .font(CameraUIStyle.Typography.editorIcon)
                         .frame(width: CameraUIStyle.Camera.buttonSize, height: CameraUIStyle.Camera.buttonSize)
                 }
+                .disabled(usingDrawSettings)
+                .opacity(usingDrawSettings ? CameraUIStyle.Camera.disabledShutterOpacity : 1)
+                .accessibilityLabel("Редактор профиля")
                 Spacer()
                 Button { model.shutter() } label: {
                     Circle().fill(CameraUIStyle.Palette.foreground)
@@ -48,6 +60,12 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                 .disabled(!model.canShutter || isLoadingPhoto)
                 .opacity(model.canShutter && !isLoadingPhoto ? 1 : CameraUIStyle.Camera.disabledShutterOpacity)
                 .accessibilityLabel("Снять фото")
+                .background {
+                    VolumeButtonShutter(isEnabled: model.canShutter && !isLoadingPhoto && !showsPhotoPicker
+                                        && !model.editorVisible && !model.exposureControlsVisible
+                                        && !model.showsError && !showsPrivacyPolicy && profileToRename == nil,
+                                        shutter: model.shutter)
+                }
                 Spacer()
                 cameraMenu
             }
@@ -69,18 +87,30 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     private var captureModeControl: some View {
         HStack(spacing: CameraUIStyle.Camera.modeSpacing) {
             Menu {
-                Button("Обычная съёмка", systemImage: "camera") { model.setExposureEnabled(false) }
-                Button("Двойная экспозиция", systemImage: "square.on.square") { model.setExposureEnabled(true) }
+                if !usingDrawSettings {
+                    Button("Обычная съёмка", systemImage: "camera") { model.setExposureEnabled(false) }
+                    Button("Двойная экспозиция", systemImage: "square.on.square") { model.setExposureEnabled(true) }
+                }
+                Section("Настройки камеры") {
+                    Toggle("Жребий", isOn: Binding(get: { model.drawEnabled }, set: model.setDrawEnabled))
+                        .disabled(model.isApplyingDraw || model.isCapturing)
+                }
             } label: {
                 HStack(spacing: CameraUIStyle.Camera.modeLabelSpacing) {
-                    Image(systemName: model.exposureEnabled ? "square.on.square" : "camera")
-                    Text(model.exposureEnabled ? "Двойная" : "Фото")
+                    if usingDrawSettings {
+                        Image(systemName: "dice")
+                        Text("Жребий")
+                    } else {
+                        Image(systemName: model.exposureEnabled ? "square.on.square" : "camera")
+                        Text(model.exposureEnabled ? "Двойная" : "Фото")
+                    }
                     Image(systemName: "chevron.down").font(CameraUIStyle.Typography.modeChevron)
                 }
             }
             .disabled(model.isCapturing || model.isPreparingExposure || isLoadingPhoto)
+            .accessibilityIdentifier("captureModeMenu")
             Spacer(minLength: 0)
-            if model.exposureEnabled {
+            if model.exposureEnabled && !usingDrawSettings {
                 Text(model.hasExposureFirst ? "Кадр 2/2" : "Кадр 1/2")
                     .foregroundStyle(CameraUIStyle.Palette.frameCounter)
                 if !model.hasExposureFirst {
@@ -88,7 +118,8 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                         if let chooseSample = model.samplePhotoAction {
                             Button(action: chooseSample) { photoIcon }
                         } else {
-                            PhotosPicker(selection: $exposurePhoto, matching: .images) { photoIcon }
+                            Button { showsPhotoPicker = true } label: { photoIcon }
+                                .photosPicker(isPresented: $showsPhotoPicker, selection: $exposurePhoto, matching: .images)
                         }
                     }
                     .accessibilityLabel("Первый кадр из Фото")
@@ -100,12 +131,46 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                 .accessibilityLabel("Настроить двойную экспозицию")
             }
             if isLoadingPhoto || model.isPreparingExposure { ProgressView().tint(CameraUIStyle.Palette.foreground) }
-            flashControl
+            if !usingDrawSettings { flashControl }
         }
         .font(CameraUIStyle.Typography.captureMode)
         .foregroundStyle(CameraUIStyle.Palette.foreground)
         .padding(.horizontal, CameraUIStyle.Camera.sideInset)
         .frame(height: CameraUIStyle.Camera.modeRowHeight)
+    }
+
+    private var drawButton: some View {
+        let actionTitle = model.canResumeDraw ? "Продолжить жребий" : "Бросить жребий"
+        return Button(action: model.rollDraw) {
+            Label(model.drawAwaitingShot ? "Сначала снимите кадр" : actionTitle,
+                  systemImage: model.drawAwaitingShot ? "lock" : "dice")
+                .font(CameraUIStyle.Typography.captureMode)
+                .padding(.horizontal, CameraUIStyle.Camera.profileHorizontalPadding)
+                .frame(minHeight: CameraUIStyle.Camera.profileRowHeight)
+                .contentShape(Rectangle())
+        }
+        .foregroundStyle(model.canRollDraw ? CameraUIStyle.Palette.foreground : CameraUIStyle.Palette.secondary)
+        .disabled(!model.canRollDraw || isLoadingPhoto)
+    }
+
+    private var drawSettings: some View {
+        Group {
+            if model.isApplyingDraw {
+                HStack {
+                    ProgressView().tint(CameraUIStyle.Palette.foreground)
+                    Text("Применяем настройки…")
+                }
+            } else if let summary = model.drawSummary {
+                Text(summary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Настройки жребия: \(summary)")
+            }
+        }
+        .font(CameraUIStyle.Typography.exposure)
+        .foregroundStyle(CameraUIStyle.Palette.foreground)
+        .frame(maxWidth: .infinity, minHeight: CameraUIStyle.Camera.exposureHeight, alignment: .leading)
+        .padding(.horizontal, CameraUIStyle.Camera.sideInset)
+        .padding(.bottom, CameraUIStyle.Camera.exposureBottomInset)
     }
 
     private var flashControl: some View {
@@ -234,9 +299,46 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             .font(CameraUIStyle.Typography.lens)
             .frame(width: CameraUIStyle.Camera.buttonSize, height: CameraUIStyle.Camera.buttonSize)
         }
-        .disabled(!model.cameraReady || model.isCapturing || model.isSwitchingLens)
+        .disabled(usingDrawSettings || !model.cameraReady || model.isCapturing || model.isSwitchingLens)
+        .opacity(usingDrawSettings ? CameraUIStyle.Camera.disabledShutterOpacity : 1)
         .accessibilityLabel("Выбрать камеру")
         .accessibilityValue(selected.menuLabel)
+    }
+}
+
+// Attach to the visible shutter so camera controls and hardware buttons share the capture path.
+struct VolumeButtonShutter: View {
+    @Environment(\.scenePhase) private var scenePhase
+    let isEnabled: Bool
+    let shutter: () -> Void
+
+    var body: some View {
+        if #available(iOS 17.2, *), isEnabled, scenePhase == .active {
+            CaptureButtonInteraction(shutter: shutter)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+@available(iOS 17.2, *)
+private struct CaptureButtonInteraction: UIViewRepresentable {
+    let shutter: () -> Void
+
+    final class CaptureView: UIView {
+        var shutter: (() -> Void)?
+    }
+
+    func makeUIView(context: Context) -> CaptureView {
+        let view = CaptureView()
+        view.addInteraction(AVCaptureEventInteraction { [weak view] event in
+            guard event.phase == .ended else { return }
+            view?.shutter?()
+        })
+        return view
+    }
+
+    func updateUIView(_ view: CaptureView, context: Context) {
+        view.shutter = shutter
     }
 }
 
