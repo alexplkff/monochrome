@@ -30,6 +30,7 @@ enum CameraError: LocalizedError, Sendable {
     case photoProcessingFailed
     case libraryPermissionDenied
     case saveFailed
+    case profileSaveFailed
     case exposureQueueFull
 
     var errorDescription: String? {
@@ -41,6 +42,7 @@ enum CameraError: LocalizedError, Sendable {
         case .invalidPhoto, .photoProcessingFailed: "Не удалось обработать снимок."
         case .libraryPermissionDenied: "Разрешите добавление фото в медиатеку."
         case .saveFailed: "Не удалось сохранить снимки в Фото."
+        case .profileSaveFailed: "Не удалось сохранить изменения профиля. Попробуйте снова."
         case .exposureQueueFull: "Завершите или повторите сохранение предыдущих композиций."
         }
     }

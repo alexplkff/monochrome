@@ -89,11 +89,12 @@ struct FilterParameters: Codable, Equatable, Sendable {
     var greenLevels: LevelAdjustment = .identity
     var blueLevels: LevelAdjustment = .identity
     var grain: GrainSettings = .initial
+    var lut: LUTAdjustment?
 
     private enum CodingKeys: String, CodingKey {
         case redWeight, greenWeight, blueWeight, contrast
         case masterLevels, redLevels, greenLevels, blueLevels
-        case grain
+        case grain, lut
     }
 
     init(redWeight: Float, greenWeight: Float, blueWeight: Float, contrast: Float,
@@ -122,6 +123,7 @@ struct FilterParameters: Codable, Equatable, Sendable {
         greenLevels = try container.decodeIfPresent(LevelAdjustment.self, forKey: .greenLevels) ?? .identity
         blueLevels = try container.decodeIfPresent(LevelAdjustment.self, forKey: .blueLevels) ?? .identity
         grain = try container.decodeIfPresent(GrainSettings.self, forKey: .grain) ?? .initial
+        lut = try container.decodeIfPresent(LUTAdjustment.self, forKey: .lut)
     }
 
     func levels(for channel: LevelChannel) -> LevelAdjustment {

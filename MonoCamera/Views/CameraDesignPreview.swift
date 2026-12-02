@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 
 enum CameraPreviewScene: String {
-    case camera, profile, profileLive, grain, doubleExposure, draw
+    case camera, profile, profileLive, profileLUT, grain, doubleExposure, draw
 
     static var launchScene: Self? {
         let arguments = ProcessInfo.processInfo.arguments
@@ -21,7 +21,12 @@ final class CameraDesignModel: CameraScreenModel {
     @Published private(set) var presets = [FilterPreset(number: 0, parameters: .initialAA),
                                             FilterPreset(number: 1, parameters: .initialAA)]
     @Published private(set) var selectedNumber = 0
-    @Published private(set) var draft = FilterParameters.initialAA
+    @Published private var toneDraft = ProfileToneDraft(active: .initialAA)
+    private(set) var draft: FilterParameters {
+        get { toneDraft.active }
+        set { toneDraft.active = newValue }
+    }
+    var availableLUTs: [CubeLUTReference] { toneDraft.luts }
     @Published var shootingSettings = ProfileShootingSettings.initial
     @Published var editorVisible = false
     @Published var errorMessage = ""
@@ -73,7 +78,11 @@ final class CameraDesignModel: CameraScreenModel {
             hasExposureFirst = true
         }
         draft.grain.strength = 50
+        if scene == .profileLUT {
+            toneDraft.select(CubeLUTReference(id: "sample", name: "Горный свет", dimension: 33))
+        }
         presets[0].parameters = draft
+        presets[0].alternateTones = toneDraft.alternatives
         if scene == .draw {
             setDrawEnabled(true)
             rollDraw()
@@ -90,7 +99,7 @@ final class CameraDesignModel: CameraScreenModel {
     func select(_ number: Int) {
         guard let preset = presets.first(where: { $0.number == number }) else { return }
         selectedNumber = number
-        draft = preset.parameters
+        toneDraft = preset.toneDraft
         shootingSettings = preset.shootingSettings
         editorVisible = false
     }
@@ -120,6 +129,14 @@ final class CameraDesignModel: CameraScreenModel {
 
     func updateWeight(_ channel: Int, value: Float) { draft.setWeight(channel, to: value) }
     func updateContrast(_ value: Float) { draft.contrast = value }
+    func selectLUT(_ reference: CubeLUTReference?) { toneDraft.select(reference) }
+    func removeLUT(_ reference: CubeLUTReference) { toneDraft.removeLUT(reference) }
+    func updateLUTStrength(_ value: Float) { draft.lut?.strength = value }
+    func importLUT(_ url: URL) async throws {
+        selectLUT(CubeLUTReference(id: url.absoluteString, name: url.deletingPathExtension().lastPathComponent,
+                                   dimension: 2))
+    }
+    func exportLUT() async throws -> Data { throw CubeLUTError.exportFailed }
     func updateGrainBrand(_ brand: GrainBrand) { draft.grain.brand = brand }
     func updateGrainISO(_ value: Float) { draft.grain.iso = value }
     func updateGrainStrength(_ value: Float) { draft.grain.strength = value }
@@ -135,13 +152,14 @@ final class CameraDesignModel: CameraScreenModel {
     func selectLens(_ lens: CameraLens) { selectedLens = lens }
     func reset() {
         let preset = presets.first(where: { $0.number == selectedNumber })
-        draft = preset?.parameters ?? .initialAA
+        toneDraft = preset?.toneDraft ?? ProfileToneDraft(active: .initialAA)
         shootingSettings = preset?.shootingSettings ?? .initial
     }
 
     func save() {
         if let index = presets.firstIndex(where: { $0.number == selectedNumber }) {
             presets[index].parameters = draft
+            presets[index].alternateTones = toneDraft.alternatives
             presets[index].shootingSettings = shootingSettings
         }
         editorVisible = false
@@ -209,7 +227,7 @@ struct CameraDesignPreview: View {
     init(_ scene: CameraPreviewScene = .camera) {
         self.scene = scene
         _model = StateObject(wrappedValue: CameraDesignModel(scene: scene))
-        _levelsDisplay = State(initialValue: scene == .profileLive ? .live : .histogram)
+        _levelsDisplay = State(initialValue: scene == .profileLive || scene == .profileLUT ? .live : .histogram)
     }
 
     var body: some View {
@@ -226,7 +244,7 @@ struct CameraDesignPreview: View {
                 } liveFrame: {
                     CameraSampleFrame()
                 }
-            case .profile, .profileLive:
+            case .profile, .profileLive, .profileLUT:
                 ProfileEditorView(model: model, levelChannel: $levelChannel, levelsDisplay: $levelsDisplay) {
                     CameraSampleFrame()
                 }

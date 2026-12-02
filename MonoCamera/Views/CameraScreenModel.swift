@@ -6,6 +6,7 @@ protocol CameraScreenModel: ObservableObject {
     var presets: [FilterPreset] { get }
     var selectedNumber: Int { get }
     var draft: FilterParameters { get }
+    var availableLUTs: [CubeLUTReference] { get }
     var shootingSettings: ProfileShootingSettings { get set }
     var editorVisible: Bool { get set }
     var errorMessage: String { get }
@@ -45,6 +46,11 @@ protocol CameraScreenModel: ObservableObject {
     func delete(_ number: Int)
     func updateWeight(_ channel: Int, value: Float)
     func updateContrast(_ value: Float)
+    func selectLUT(_ reference: CubeLUTReference?)
+    func removeLUT(_ reference: CubeLUTReference)
+    func updateLUTStrength(_ value: Float)
+    func importLUT(_ url: URL) async throws
+    func exportLUT() async throws -> Data
     func updateGrainBrand(_ brand: GrainBrand)
     func updateGrainISO(_ value: Float)
     func updateGrainStrength(_ value: Float)

@@ -1,10 +1,12 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
     @ObservedObject var model: Model
     @Binding var levelChannel: LevelChannel
     @Binding var levelsDisplay: ProfileLevelsDisplay
     @ViewBuilder let liveFrame: () -> LiveFrame
+    @State private var showsLUTLibrary = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -57,6 +59,7 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
                         onStrength: model.updateGrainStrength
                     )
                     Divider().padding(.vertical, CameraUIStyle.Editor.sectionInset)
+                    lutControls
                     ProfileLevelsView(parameters: model.draft, histogram: model.histogram, levelChannel: $levelChannel,
                                       display: $levelsDisplay, onUpdate: model.updateLevels, liveFrame: liveFrame)
                     Divider().padding(.vertical, CameraUIStyle.Editor.sectionInset)
@@ -74,6 +77,47 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
         }
         .foregroundStyle(CameraUIStyle.Palette.foreground)
         .background(CameraUIStyle.Palette.panel)
+        .sheet(isPresented: $showsLUTLibrary) {
+            ProfileLUTLibrary(model: model)
+        }
+        .alert("MonoCamera", isPresented: Binding(
+            get: { model.showsError && !showsLUTLibrary }, set: { model.showsError = $0 }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.errorMessage)
+        }
+    }
+
+    private var lutControls: some View {
+        VStack(spacing: CameraUIStyle.Editor.sliderSpacing) {
+            HStack {
+                Text("LUT")
+                Spacer()
+                Button {
+                    showsLUTLibrary = true
+                } label: {
+                    Label(model.draft.lut?.reference.name ?? "Вручную", systemImage: "chevron.right")
+                        .lineLimit(1)
+                }
+                .tint(CameraUIStyle.Palette.foreground)
+                .accessibilityHint("Открывает список таблиц LUT")
+            }
+            if let lut = model.draft.lut {
+                HStack {
+                    Text("Сила LUT")
+                    Slider(value: Binding(get: { model.draft.lut?.amount ?? 1 },
+                                          set: { model.updateLUTStrength($0 * 100) }), in: 0...1, step: 0.01) {
+                        Text("Сила LUT")
+                    }
+                    .tint(CameraUIStyle.Palette.foreground)
+                    Text("\(Int((lut.amount * 100).rounded()))%")
+                        .monospacedDigit()
+                        .frame(width: CameraUIStyle.Editor.sliderValueWidth, alignment: .trailing)
+                }
+            }
+        }
+        .font(CameraUIStyle.Typography.body)
     }
 
     private var shutterDelayControls: some View {
@@ -104,6 +148,131 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
     }
 }
 
+private struct ProfileLUTLibrary<Model: CameraScreenModel>: View {
+    @ObservedObject var model: Model
+    @Environment(\.dismiss) private var dismiss
+    @State private var showsImporter = false
+    @State private var showsExporter = false
+    @State private var exportedLUT: LUTDocument?
+    @State private var task: Task<Void, Never>?
+
+    var body: some View {
+        let references = model.availableLUTs
+        let nameCounts = Dictionary(grouping: references, by: \.name)
+        NavigationStack {
+            VStack(spacing: 0) {
+                HStack {
+                    Button("Импорт", systemImage: "folder") { showsImporter = true }
+                    Spacer()
+                    Button("Экспорт тона", systemImage: "square.and.arrow.up") {
+                        runTask {
+                            let data = try await model.exportLUT()
+                            try Task.checkCancellation()
+                            exportedLUT = LUTDocument(data: data)
+                            showsExporter = true
+                        }
+                    }
+                }
+                .padding(.horizontal, CameraUIStyle.Editor.sideInset)
+                .padding(.vertical, CameraUIStyle.Editor.sliderSpacing)
+                Divider()
+                List {
+                    selectionButton("Вручную", reference: nil)
+                        .listRowBackground(CameraUIStyle.Palette.panel)
+                    ForEach(references) { reference in
+                        let name = (nameCounts[reference.name]?.count ?? 0) > 1
+                            ? "\(reference.name) · \(reference.id.prefix(6))" : reference.name
+                        HStack {
+                            selectionButton(name, reference: reference)
+                            Button(role: .destructive) { model.removeLUT(reference) } label: {
+                                Image(systemName: "trash")
+                                    .foregroundStyle(.red)
+                                    .frame(minWidth: 44, minHeight: 44)
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Удалить «\(name)»")
+                        }
+                        .listRowBackground(CameraUIStyle.Palette.panel)
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+            }
+            .disabled(task != nil)
+            .foregroundStyle(CameraUIStyle.Palette.foreground)
+            .background(CameraUIStyle.Palette.panel)
+            .navigationTitle("Таблицы LUT")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") { dismiss() }
+                }
+            }
+        }
+        .tint(CameraUIStyle.Palette.foreground)
+        .fileImporter(isPresented: $showsImporter, allowedContentTypes: LUTDocument.importableContentTypes) { result in
+            runTask { try await model.importLUT(result.get()) }
+        }
+        .fileExporter(isPresented: $showsExporter, document: exportedLUT, contentType: LUTDocument.contentType,
+                      defaultFilename: "MonoCamera-\(model.selectedProfileLabel).cube") { result in
+            exportedLUT = nil
+            if case .failure(let error) = result { model.reportImportError(error) }
+        }
+        .alert("MonoCamera", isPresented: $model.showsError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.errorMessage)
+        }
+        .onDisappear { task?.cancel() }
+    }
+
+    private func selectionButton(_ name: String, reference: CubeLUTReference?) -> some View {
+        Button {
+            model.selectLUT(reference)
+            dismiss()
+        } label: {
+            HStack {
+                Text(name)
+                Spacer()
+                if model.draft.lut?.reference.id == reference?.id { Image(systemName: "checkmark") }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func runTask(_ work: @escaping @MainActor () async throws -> Void) {
+        guard task == nil else { return }
+        task = Task {
+            defer { task = nil }
+            do { try await work() }
+            catch { if !Task.isCancelled { model.reportImportError(error) } }
+        }
+    }
+}
+
+private struct LUTDocument: FileDocument {
+    static let contentType = UTType(importedAs: "com.alexanderpolyakov.monocamera.cube-lut", conformingTo: .data)
+    static var importableContentTypes: [UTType] {
+        let registered = UTType.types(tag: "cube", tagClass: .filenameExtension, conformingTo: .data)
+        return [contentType] + registered.filter { $0 != contentType }
+    }
+    static var readableContentTypes: [UTType] { [contentType] }
+
+    let data: Data
+
+    init(data: Data) { self.data = data }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else { throw CubeLUTError.invalidFile }
+        self.data = data
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
 #if DEBUG
 #Preview("Редактор профиля") {
     CameraDesignPreview(.profile)
@@ -111,5 +280,9 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
 
 #Preview("Редактор профиля · Live View") {
     CameraDesignPreview(.profileLive)
+}
+
+#Preview("Редактор профиля · LUT") {
+    CameraDesignPreview(.profileLUT)
 }
 #endif

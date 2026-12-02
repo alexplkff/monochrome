@@ -7,7 +7,7 @@ import CoreImage
 final class CameraViewModel: ObservableObject {
     @Published private(set) var presets: [FilterPreset]
     @Published private(set) var selectedNumber: Int
-    @Published private(set) var draft: FilterParameters
+    @Published private var toneDraft: ProfileToneDraft
     @Published var shootingSettings: ProfileShootingSettings
     @Published var editorVisible = false
     @Published var errorMessage = ""
@@ -44,6 +44,12 @@ final class CameraViewModel: ObservableObject {
     @Published private var needsDrawExposureRestore = false
     private var drawExposureLimits: DrawExposureLimits?
     private var drawRequest = 0
+
+    private(set) var draft: FilterParameters {
+        get { toneDraft.active }
+        set { toneDraft.active = newValue }
+    }
+    var availableLUTs: [CubeLUTReference] { toneDraft.luts }
 
     var drawSummary: String? { drawRound?.draw.summary }
     var canResumeDraw: Bool { unfinishedDraw != nil && (drawRound == nil || needsDrawExposureRestore) }
@@ -100,7 +106,7 @@ final class CameraViewModel: ObservableObject {
         self.repository = repository
         self.presets = repository.state.presets.sorted(by: { $0.number < $1.number })
         self.selectedNumber = repository.state.selectedNumber
-        self.draft = repository.selected.parameters
+        self.toneDraft = repository.selected.toneDraft
         self.shootingSettings = repository.selected.shootingSettings
         let renderer = MetalPreviewRenderer()
         self.renderer = renderer
@@ -466,6 +472,39 @@ final class CameraViewModel: ObservableObject {
         publishPreview()
     }
 
+    func selectLUT(_ reference: CubeLUTReference?) {
+        toneDraft.select(reference)
+        publishPreview()
+    }
+
+    func removeLUT(_ reference: CubeLUTReference) {
+        toneDraft.removeLUT(reference)
+        publishPreview()
+    }
+
+    func updateLUTStrength(_ value: Float) {
+        draft.lut?.strength = min(100, max(0, value))
+        publishPreview()
+    }
+
+    func importLUT(_ url: URL) async throws {
+        let number = selectedNumber
+        let reference = try await Task.detached(priority: .userInitiated) {
+            try CubeLUTStore().importFile(url)
+        }.value
+        try Task.checkCancellation()
+        guard editorVisible, selectedNumber == number else { return }
+        selectLUT(reference)
+    }
+
+    func exportLUT() async throws -> Data {
+        guard let engine = renderer?.engine else { throw CubeLUTError.exportFailed }
+        let parameters = draft
+        return try await Task.detached(priority: .userInitiated) {
+            try engine.exportTone(parameters: parameters)
+        }.value
+    }
+
     func updateGrainBrand(_ brand: GrainBrand) {
         draft.grain.brand = brand
         publishPreview()
@@ -521,13 +560,17 @@ final class CameraViewModel: ObservableObject {
 
     func reset() {
         let preset = repository.selected
-        draft = preset.parameters
+        toneDraft = preset.toneDraft
         shootingSettings = preset.shootingSettings
         publishPreview()
     }
 
     func save() {
-        repository.save(draft, for: selectedNumber, shootingSettings: shootingSettings)
+        guard repository.save(draft, for: selectedNumber, shootingSettings: shootingSettings,
+                              alternateTones: toneDraft.alternatives) else {
+            show(CameraError.profileSaveFailed)
+            return
+        }
         editorVisible = false
         refresh()
     }

@@ -29,6 +29,9 @@ enum PhotoLibraryService {
         let savedMono: Bool
         if let monochrome { savedMono = await save(monochrome, type: .jpeg) }
         else { savedMono = false }
+        if (job.parameters.lut?.amount ?? 0) > 0, !savedMono {
+            return .failed(monochrome == nil ? .photoProcessingFailed : .saveFailed)
+        }
         return savedColor || savedMono ? .saved : .failed(.saveFailed)
     }
 

@@ -11,6 +11,142 @@ import UniformTypeIdentifiers
 #endif
 
 final class MonoCameraTests: XCTestCase, @unchecked Sendable {
+    func testLUTSelectionPersistsIndependentToneEditsAndRestoresManualTone() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let repositoryURL = directory.appendingPathComponent("presets.json")
+        let store = CubeLUTStore(directory: directory.appendingPathComponent("luts"))
+        let first = try store.store(testCube(swapsRedAndBlue: false), name: "First")
+        let same = try store.store(Data("# New title\n".utf8) + testCube(swapsRedAndBlue: false), name: "Renamed")
+        let second = try store.store(testCube(swapsRedAndBlue: true), name: "Second")
+        XCTAssertEqual(first.id, same.id)
+        XCTAssertNotEqual(first.id, second.id)
+
+        let repository = PresetRepository(url: repositoryURL)
+        var draft = repository.selected.toneDraft
+        draft.active.contrast = 42
+        draft.active.redLevels.set(1, to: 0.3)
+        draft.active.grain.strength = 27
+        let manual = draft.active
+        draft.select(first)
+        var neutral = FilterParameters.initialAA
+        neutral.grain = manual.grain
+        neutral.lut = LUTAdjustment(reference: first)
+        XCTAssertEqual(draft.active, neutral)
+        draft.active.lut?.strength = 70
+        draft.active.contrast = -30
+        draft.active.masterLevels.set(1, to: 0.4)
+        let firstEdited = draft.active
+        XCTAssertTrue(repository.save(draft.active, for: 0, alternateTones: draft.alternatives))
+
+        draft = PresetRepository(url: repositoryURL).selected.toneDraft
+        XCTAssertEqual(draft.active, firstEdited)
+        draft.select(second)
+        neutral.lut = LUTAdjustment(reference: second)
+        XCTAssertEqual(draft.active, neutral)
+        draft.active.contrast = 20
+        draft.select(same)
+        XCTAssertEqual(draft.active, firstEdited)
+        draft.select(nil)
+        XCTAssertEqual(draft.active, manual)
+        XCTAssertEqual(Set(draft.luts.map(\.id)), [first.id, second.id])
+        XCTAssertEqual(PresetRepository(url: repositoryURL).selected.toneDraft.active, firstEdited,
+                       "Changes to the draft are only persisted on Save")
+    }
+
+    func testRemovingLUTChangesOnlyTheEditedProfileAndKeepsCapturedTablesAvailable() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let repositoryURL = directory.appendingPathComponent("presets.json")
+        let store = CubeLUTStore(directory: directory.appendingPathComponent("luts"))
+        let first = try store.store(testCube(swapsRedAndBlue: false), name: "First")
+        let second = try store.store(testCube(swapsRedAndBlue: true), name: "Second")
+        let repository = PresetRepository(url: repositoryURL)
+        var draft = repository.selected.toneDraft
+        draft.active.contrast = 32
+        draft.select(first)
+        draft.active.contrast = 75
+        let captured = draft.active
+        draft.select(second)
+        draft.active.grain.strength = 29
+        XCTAssertTrue(repository.save(draft.active, for: 0, alternateTones: draft.alternatives))
+        let otherProfile = try XCTUnwrap(repository.create())
+        XCTAssertTrue(repository.save(captured, for: otherProfile.number))
+        XCTAssertTrue(repository.select(0))
+
+        draft.removeLUT(first)
+        XCTAssertEqual(draft.active.lut?.reference, second)
+        XCTAssertEqual(draft.luts, [second])
+        draft.removeLUT(second)
+        XCTAssertNil(draft.active.lut)
+        XCTAssertEqual(draft.active.contrast, 32)
+        XCTAssertEqual(draft.active.grain.strength, 29)
+        XCTAssertTrue(draft.luts.isEmpty)
+        XCTAssertEqual(repository.selected.toneDraft.luts, [first, second])
+
+        XCTAssertTrue(repository.save(draft.active, for: 0, alternateTones: draft.alternatives))
+        let reloaded = PresetRepository(url: repositoryURL)
+        XCTAssertTrue(reloaded.selected.toneDraft.luts.isEmpty)
+        XCTAssertTrue(reloaded.select(otherProfile.number))
+        XCTAssertEqual(reloaded.selected.parameters, captured)
+        XCTAssertNoThrow(try store.load(first))
+        XCTAssertNoThrow(try store.load(second))
+        draft.select(first)
+        XCTAssertEqual(draft.active.contrast, 0)
+    }
+
+    func testCubeValidationAndPackedChannelOrder() throws {
+        let input = Data("DOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n".utf8) + testCube(swapsRedAndBlue: true)
+        let parsed = try CubeLUT.parse(input)
+        XCTAssertEqual(parsed.dimension, 2)
+        let floats = parsed.rgba.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        XCTAssertEqual(Array(floats[4..<8]), [0, 0, 1, 1])
+        XCTAssertEqual(Array(floats[16..<20]), [1, 0, 0, 1])
+        XCTAssertEqual(try CubeLUT.parse(CubeLUT.encode(dimension: 2, rgba: floats)).rgba, parsed.rgba)
+        XCTAssertThrowsError(try CubeLUT.parse(Data("LUT_3D_SIZE 65\n0 0 0".utf8)))
+        XCTAssertThrowsError(try CubeLUT.parse(Data("LUT_1D_SIZE 2\n".utf8) + input))
+        XCTAssertThrowsError(try CubeLUT.parse(Data("LUT_3D_INPUT_RANGE -1 1\n".utf8) + input))
+        XCTAssertThrowsError(try CubeLUT.parse(input + Data("\nnan 0 0".utf8)))
+    }
+
+    func testLUTAppliesBeforeMonochromeAndBakesToneIntoExport() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal unavailable") }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = CubeLUTStore(directory: directory)
+        let reference = try store.store(testCube(swapsRedAndBlue: true), name: "Swap")
+        let engine = FilterEngine(metalDevice: device, lutStore: store)
+        let pixel = CIImage(color: CIColor(red: 1, green: 0, blue: 0))
+            .cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1))
+        var settings = FilterParameters(redWeight: 0, greenWeight: 0, blueWeight: 1, contrast: 0)
+        settings.lut = LUTAdjustment(reference: reference)
+        XCTAssertGreaterThan(pixels(engine.apply(pixel, parameters: settings), engine: engine)[0], 245)
+        settings.lut?.strength = 50
+        let mid = pixels(engine.apply(pixel, parameters: settings), engine: engine)[0]
+        XCTAssertEqual(Int(mid), 128, accuracy: 2)
+        settings.contrast = -40
+        let export = try CubeLUT.parse(engine.exportTone(parameters: settings))
+        XCTAssertEqual(export.dimension, 33)
+        let values = export.rgba.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        XCTAssertEqual(values[0], 0.2, accuracy: 0.01)
+        XCTAssertEqual(values[32 * 4], 0.5, accuracy: 0.01)
+        XCTAssertEqual(values[32 * 33 * 4], 0.2, accuracy: 0.01)
+        XCTAssertEqual(values[32 * 33 * 33 * 4], 0.5, accuracy: 0.01)
+        XCTAssertEqual(values[values.count - 4], 0.8, accuracy: 0.01)
+    }
+
+    private func testCube(swapsRedAndBlue: Bool) -> Data {
+        var lines = ["LUT_3D_SIZE 2"]
+        for blue in 0...1 {
+            for green in 0...1 {
+                for red in 0...1 {
+                    lines.append(swapsRedAndBlue ? "\(blue) \(green) \(red)" : "\(red) \(green) \(blue)")
+                }
+            }
+        }
+        return Data(lines.joined(separator: "\n").utf8)
+    }
+
     func testCameraDrawUsesHardwareStopsAndKeepsProfileChannelMixAndLevels() throws {
         var base = FilterParameters(redWeight: 0.8, greenWeight: 0.1, blueWeight: 0.1, contrast: -10)
         base.redLevels.set(1, to: 0.34)

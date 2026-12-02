@@ -27,7 +27,9 @@ struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .preferredColorScheme(.dark)
-        .alert("MonoCamera", isPresented: $model.showsError) {
+        .alert("MonoCamera", isPresented: Binding(
+            get: { model.showsError && !model.editorVisible }, set: { model.showsError = $0 }
+        )) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(model.errorMessage)

@@ -1,4 +1,5 @@
 import CoreImage
+import CoreImage.CIFilterBuiltins
 import CoreGraphics
 import Foundation
 import Metal
@@ -12,8 +13,12 @@ final class FilterEngine: @unchecked Sendable {
     private let cubeLock = NSLock()
     private var cachedParameters: FilterParameters?
     private var cachedCube: Data?
+    private let lutStore: CubeLUTStore
+    private let lutLock = NSLock()
+    private var cachedLUT: (id: String, data: Data)?
 
-    init(metalDevice: MTLDevice) {
+    init(metalDevice: MTLDevice, lutStore: CubeLUTStore = CubeLUTStore()) {
+        self.lutStore = lutStore
         context = CIContext(mtlDevice: metalDevice, options: [
             .workingColorSpace: colorSpace,
             .outputColorSpace: colorSpace,
@@ -31,6 +36,39 @@ final class FilterEngine: @unchecked Sendable {
     func apply(_ image: CIImage, parameters: FilterParameters, compare: Bool = false,
                includesGrain: Bool = true, grainSeed: UInt32 = 713_021) -> CIImage {
         if compare { return image }
+        let source = (try? applyExternalLUT(to: image, adjustment: parameters.lut)) ?? image
+        let toned = applyMonochrome(to: source, parameters: parameters)
+        guard includesGrain, parameters.grain.safeStrength > 0, supportsGrain else { return toned }
+        return (try? FilmGrainFilter.apply(to: toned, settings: parameters.grain, seed: grainSeed)) ?? toned
+    }
+
+    private func applyExternalLUT(to image: CIImage, adjustment: LUTAdjustment?) throws -> CIImage {
+        guard let adjustment, adjustment.amount > 0 else { return image }
+        let reference = adjustment.reference
+        let filter = CIFilter.colorCube() // Both the working space and the imported LUT use sRGB.
+        filter.inputImage = image
+        filter.cubeDimension = Float(reference.dimension)
+        filter.cubeData = try lookupData(for: reference)
+        guard let transformed = filter.outputImage else { throw CubeLUTError.unavailable }
+        if adjustment.amount == 1 { return transformed }
+        let mix = CIFilter.mix()
+        mix.inputImage = transformed
+        mix.backgroundImage = image
+        mix.amount = adjustment.amount
+        guard let result = mix.outputImage else { throw CubeLUTError.unavailable }
+        return result
+    }
+
+    private func lookupData(for reference: CubeLUTReference) throws -> Data {
+        lutLock.lock()
+        defer { lutLock.unlock() }
+        if let cachedLUT, cachedLUT.id == reference.id { return cachedLUT.data }
+        let data = try lutStore.load(reference)
+        cachedLUT = (reference.id, data)
+        return data
+    }
+
+    private func applyMonochrome(to image: CIImage, parameters: FilterParameters) -> CIImage {
         let monochrome: CIImage
         if parameters.hasLevels {
             monochrome = image.applyingFilter("CIColorCube", parameters: [
@@ -47,16 +85,16 @@ final class FilterEngine: @unchecked Sendable {
             ])
         }
         // UI contrast -100...100 maps linearly to Core Image contrast 0...2.
-        let toned = monochrome.applyingFilter("CIColorControls", parameters: [
+        return monochrome.applyingFilter("CIColorControls", parameters: [
             kCIInputContrastKey: 1 + parameters.safeContrast / 100
         ])
-        guard includesGrain, parameters.grain.safeStrength > 0, supportsGrain else { return toned }
-        return (try? FilmGrainFilter.apply(to: toned, settings: parameters.grain, seed: grainSeed)) ?? toned
     }
 
     private func cubeData(for parameters: FilterParameters) -> Data {
         var parameters = parameters
-        parameters.grain = .initial // Grain edits must not rebuild the tone lookup table.
+        parameters.grain = .initial
+        parameters.lut = nil
+        parameters.contrast = 0
         cubeLock.lock()
         defer { cubeLock.unlock() }
         if cachedParameters == parameters, let cachedCube { return cachedCube }
@@ -90,6 +128,34 @@ final class FilterEngine: @unchecked Sendable {
         return data
     }
 
+    func exportTone(parameters: FilterParameters, dimension: Int = 33) throws -> Data {
+        guard CubeLUT.dimensions.contains(dimension) else { throw CubeLUTError.exportFailed }
+        // One row per blue slice, with red varying fastest within each green row.
+        let width = dimension * dimension
+        let rowBytes = width * 4 * MemoryLayout<Float>.size
+        let scale = Float(dimension - 1)
+        var samples: [Float] = []
+        samples.reserveCapacity(width * dimension * 4)
+        for blue in 0..<dimension {
+            for green in 0..<dimension {
+                for red in 0..<dimension {
+                    samples.append(contentsOf: [Float(red) / scale, Float(green) / scale, Float(blue) / scale, 1])
+                }
+            }
+        }
+        let image = CIImage(bitmapData: samples.withUnsafeBufferPointer { Data(buffer: $0) },
+                            bytesPerRow: rowBytes, size: CGSize(width: width, height: dimension),
+                            format: .RGBAf, colorSpace: colorSpace)
+        let source = try applyExternalLUT(to: image, adjustment: parameters.lut)
+        let toned = applyMonochrome(to: source, parameters: parameters)
+        var rgba = [Float](repeating: .nan, count: samples.count)
+        rgba.withUnsafeMutableBytes { buffer in
+            context.render(toned, toBitmap: buffer.baseAddress!, rowBytes: rowBytes,
+                           bounds: image.extent, format: .RGBAf, colorSpace: colorSpace)
+        }
+        return try CubeLUT.encode(dimension: dimension, rgba: rgba)
+    }
+
     func jpeg(from data: Data, parameters: FilterParameters, grainSeed: UInt32 = 713_021,
               firstExposure: Data? = nil, exposureSettings: DoubleExposureSettings? = nil) throws -> Data {
         if parameters.grain.safeStrength > 0 && !supportsGrain {
@@ -104,7 +170,8 @@ final class FilterEngine: @unchecked Sendable {
             let first = try DoubleExposureCompositor.exportFirst(firstExposure, canvas: image.extent)
             source = DoubleExposureCompositor.compose(first: first, second: image, settings: exposureSettings)
         } else { source = image }
-        let toned = apply(source, parameters: parameters, includesGrain: false)
+        let filtered = try applyExternalLUT(to: source, adjustment: parameters.lut)
+        let toned = applyMonochrome(to: filtered, parameters: parameters)
         let result = try FilmGrainFilter.apply(to: toned, settings: parameters.grain, seed: grainSeed)
         var properties = image.properties
         // Pixel orientation has already been applied, so the output metadata must say upright.

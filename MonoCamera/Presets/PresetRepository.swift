@@ -26,10 +26,12 @@ struct FilterPreset: Codable, Equatable, Identifiable, Sendable {
     // 0 is the permanent AA profile; 1...8 are user profiles.
     var number: Int
     var parameters: FilterParameters
+    var alternateTones: [FilterParameters] = []
     var shootingSettings: ProfileShootingSettings
     private(set) var name: String?
     var id: Int { number }
     var label: String { number == 0 ? "AA" : (name ?? String(number)) }
+    var toneDraft: ProfileToneDraft { ProfileToneDraft(active: parameters, alternatives: alternateTones) }
 
     init(number: Int, parameters: FilterParameters, shootingSettings: ProfileShootingSettings = .initial) {
         self.number = number
@@ -41,6 +43,7 @@ struct FilterPreset: Codable, Equatable, Identifiable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         number = try container.decode(Int.self, forKey: .number)
         parameters = try container.decode(FilterParameters.self, forKey: .parameters)
+        alternateTones = try container.decodeIfPresent([FilterParameters].self, forKey: .alternateTones) ?? []
         shootingSettings = try container.decodeIfPresent(ProfileShootingSettings.self, forKey: .shootingSettings)
             ?? .initial
         if let storedName = try? container.decode(String.self, forKey: .name) {
@@ -59,6 +62,36 @@ struct FilterPreset: Codable, Equatable, Identifiable, Sendable {
         guard number != 0, let normalized = Self.normalizedName(input) else { return false }
         name = normalized.isEmpty ? nil : normalized
         return true
+    }
+}
+
+struct ProfileToneDraft: Sendable {
+    var active: FilterParameters
+    var alternatives: [FilterParameters] = []
+
+    var luts: [CubeLUTReference] {
+        (alternatives + [active]).compactMap { $0.lut?.reference }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    mutating func select(_ reference: CubeLUTReference?) {
+        let id = reference?.id
+        guard active.lut?.reference.id != id else { return }
+        let grain = active.grain
+        let previous = active
+        if let index = alternatives.firstIndex(where: { $0.lut?.reference.id == id }) {
+            active = alternatives.remove(at: index)
+        } else {
+            active = .initialAA
+            active.lut = reference.map { LUTAdjustment(reference: $0) }
+        }
+        alternatives.append(previous)
+        active.grain = grain
+    }
+
+    mutating func removeLUT(_ reference: CubeLUTReference) {
+        if active.lut?.reference.id == reference.id { select(nil) }
+        alternatives.removeAll { $0.lut?.reference.id == reference.id }
     }
 }
 
@@ -153,21 +186,30 @@ final class PresetRepository {
         return true
     }
 
-    func save(_ parameters: FilterParameters, for number: Int, shootingSettings: ProfileShootingSettings? = nil) {
-        guard let index = state.presets.firstIndex(where: { $0.number == number }) else { return }
+    @discardableResult
+    func save(_ parameters: FilterParameters, for number: Int, shootingSettings: ProfileShootingSettings? = nil,
+              alternateTones: [FilterParameters]? = nil) -> Bool {
+        guard let index = state.presets.firstIndex(where: { $0.number == number }) else { return false }
+        let previous = state.presets[index]
         state.presets[index].parameters = parameters
         if let shootingSettings { state.presets[index].shootingSettings = shootingSettings }
-        persist()
+        if let alternateTones { state.presets[index].alternateTones = alternateTones }
+        if persist() { return true }
+        state.presets[index] = previous
+        return false
     }
 
-    private func persist() {
+    @discardableResult
+    private func persist() -> Bool {
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(state)
             try data.write(to: url, options: .atomic)
+            return true
         } catch {
             // The UI remains usable; a later successful update can persist the state.
             NSLog("Preset persistence failed: %@", String(describing: error))
+            return false
         }
     }
 }

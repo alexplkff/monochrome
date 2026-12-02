@@ -18,6 +18,7 @@
 		B00000000000000000000043 /* PRIVACY.md in Resources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000043 /* PRIVACY.md */; };
 		B00000000000000000000005 /* FilterParameters.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000005 /* FilterParameters.swift */; };
 		B00000000000000000000044 /* CameraDraw.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000044 /* CameraDraw.swift */; };
+		B00000000000000000000045 /* CubeLUT.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000045 /* CubeLUT.swift */; };
 		B00000000000000000000006 /* FilterEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000006 /* FilterEngine.swift */; };
 		B00000000000000000000007 /* MetalPreviewRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000007 /* MetalPreviewRenderer.swift */; };
 		B00000000000000000000008 /* CameraPreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000008 /* CameraPreviewView.swift */; };
@@ -65,6 +66,7 @@
 		C00000000000000000000043 /* PRIVACY.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = PRIVACY.md; sourceTree = "<group>"; };
 		C00000000000000000000005 /* FilterParameters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilterParameters.swift; sourceTree = "<group>"; };
 		C00000000000000000000044 /* CameraDraw.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraDraw.swift; sourceTree = "<group>"; };
+		C00000000000000000000045 /* CubeLUT.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CubeLUT.swift; sourceTree = "<group>"; };
 		C00000000000000000000006 /* FilterEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilterEngine.swift; sourceTree = "<group>"; };
 		C00000000000000000000007 /* MetalPreviewRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalPreviewRenderer.swift; sourceTree = "<group>"; };
 		C00000000000000000000008 /* CameraPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraPreviewView.swift; sourceTree = "<group>"; };
@@ -179,6 +181,7 @@
 				C00000000000000000000015 /* FilmGrainFilter.swift */,
 				C00000000000000000000005 /* FilterParameters.swift */,
 				C00000000000000000000044 /* CameraDraw.swift */,
+				C00000000000000000000045 /* CubeLUT.swift */,
 				C00000000000000000000006 /* FilterEngine.swift */,
 				C00000000000000000000016 /* DoubleExposure.swift */,
 			);
@@ -333,6 +336,7 @@
 				B00000000000000000000040 /* CameraLens.swift in Sources */,
 				B00000000000000000000005 /* FilterParameters.swift in Sources */,
 				B00000000000000000000044 /* CameraDraw.swift in Sources */,
+				B00000000000000000000045 /* CubeLUT.swift in Sources */,
 				B00000000000000000000006 /* FilterEngine.swift in Sources */,
 				B00000000000000000000007 /* MetalPreviewRenderer.swift in Sources */,
 				B00000000000000000000008 /* CameraPreviewView.swift in Sources */,
