@@ -47,9 +47,10 @@ protocol CameraScreenModel: ObservableObject {
     func updateWeight(_ channel: Int, value: Float)
     func updateContrast(_ value: Float)
     func selectLUT(_ reference: CubeLUTReference?)
-    func removeLUT(_ reference: CubeLUTReference)
+    func removeLUT(_ reference: CubeLUTReference) throws
     func updateLUTStrength(_ value: Float)
-    func importLUT(_ url: URL) async throws
+    func setLUTColorEnabled(_ enabled: Bool) throws
+    func importLUT(_ url: URL, selectForProfile: Bool) async throws
     func exportLUT() async throws -> Data
     func updateGrainBrand(_ brand: GrainBrand)
     func updateGrainISO(_ value: Float)

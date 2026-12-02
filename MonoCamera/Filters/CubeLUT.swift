@@ -9,13 +9,27 @@ struct CubeLUTReference: Codable, Equatable, Identifiable, Sendable {
 
 struct LUTAdjustment: Codable, Equatable, Sendable {
     let reference: CubeLUTReference
-    var strength: Float = 100
+    var strength: Float
+    var preservesColor: Bool
+
+    init(reference: CubeLUTReference, strength: Float = 100, preservesColor: Bool = false) {
+        self.reference = reference
+        self.strength = strength
+        self.preservesColor = preservesColor
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        reference = try container.decode(CubeLUTReference.self, forKey: .reference)
+        strength = try container.decode(Float.self, forKey: .strength)
+        preservesColor = try container.decodeIfPresent(Bool.self, forKey: .preservesColor) ?? false
+    }
 
     var amount: Float { strength.isFinite ? min(100, max(0, strength)) / 100 : 1 }
 }
 
 enum CubeLUTError: LocalizedError {
-    case invalidFile, unsupportedFormat, unavailable, exportFailed
+    case invalidFile, unsupportedFormat, unavailable, exportFailed, librarySaveFailed
 
     var errorDescription: String? {
         switch self {
@@ -23,6 +37,7 @@ enum CubeLUTError: LocalizedError {
         case .unsupportedFormat: "Нужен 3D LUT в sRGB размером 2–65 с диапазоном 0…1."
         case .unavailable: "Таблица LUT недоступна. Импортируйте её повторно."
         case .exportFailed: "Не удалось экспортировать тон профиля в .cube."
+        case .librarySaveFailed: "Не удалось сохранить изменения библиотеки LUT."
         }
     }
 }
@@ -124,6 +139,7 @@ struct CubeLUTStore: Sendable {
         let (dimension, rgba) = try CubeLUT.parse(file)
         let id = SHA256.hash(data: rgba).map { String(format: "%02x", $0) }.joined()
         let reference = CubeLUTReference(id: id, name: name, dimension: dimension)
+        if (try? load(reference)) == rgba { return reference }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         // Content-addressed files remain available to queued shots and double-exposure retries.
         try rgba.write(to: url(for: reference), options: .atomic)

@@ -6,6 +6,7 @@ import CoreImage
 @MainActor
 final class CameraViewModel: ObservableObject {
     @Published private(set) var presets: [FilterPreset]
+    @Published private(set) var availableLUTs: [CubeLUTReference]
     @Published private(set) var selectedNumber: Int
     @Published private var toneDraft: ProfileToneDraft
     @Published var shootingSettings: ProfileShootingSettings
@@ -49,7 +50,6 @@ final class CameraViewModel: ObservableObject {
         get { toneDraft.active }
         set { toneDraft.active = newValue }
     }
-    var availableLUTs: [CubeLUTReference] { toneDraft.luts }
 
     var drawSummary: String? { drawRound?.draw.summary }
     var canResumeDraw: Bool { unfinishedDraw != nil && (drawRound == nil || needsDrawExposureRestore) }
@@ -105,6 +105,7 @@ final class CameraViewModel: ObservableObject {
         let repository = PresetRepository(legacyShootingSettings: legacySettings)
         self.repository = repository
         self.presets = repository.state.presets.sorted(by: { $0.number < $1.number })
+        self.availableLUTs = repository.state.lutLibrary
         self.selectedNumber = repository.state.selectedNumber
         self.toneDraft = repository.selected.toneDraft
         self.shootingSettings = repository.selected.shootingSettings
@@ -477,8 +478,11 @@ final class CameraViewModel: ObservableObject {
         publishPreview()
     }
 
-    func removeLUT(_ reference: CubeLUTReference) {
+    func removeLUT(_ reference: CubeLUTReference) throws {
+        try repository.removeLUT(reference)
         toneDraft.removeLUT(reference)
+        availableLUTs = repository.state.lutLibrary
+        presets = repository.state.presets.sorted(by: { $0.number < $1.number })
         publishPreview()
     }
 
@@ -487,14 +491,27 @@ final class CameraViewModel: ObservableObject {
         publishPreview()
     }
 
-    func importLUT(_ url: URL) async throws {
+    func setLUTColorEnabled(_ enabled: Bool) throws {
+        guard draft.lut != nil else { return }
+        var parameters = draft
+        parameters.lut?.preservesColor = enabled
+        if !editorVisible {
+            guard repository.save(parameters, for: selectedNumber) else { throw CameraError.profileSaveFailed }
+            presets = repository.state.presets.sorted(by: { $0.number < $1.number })
+        }
+        draft = parameters
+        publishPreview()
+    }
+
+    func importLUT(_ url: URL, selectForProfile: Bool) async throws {
         let number = selectedNumber
         let reference = try await Task.detached(priority: .userInitiated) {
             try CubeLUTStore().importFile(url)
         }.value
         try Task.checkCancellation()
-        guard editorVisible, selectedNumber == number else { return }
-        selectLUT(reference)
+        let registered = try repository.registerLUT(reference)
+        availableLUTs = repository.state.lutLibrary
+        if selectForProfile, editorVisible, selectedNumber == number { selectLUT(registered) }
     }
 
     func exportLUT() async throws -> Data {
@@ -614,17 +631,23 @@ final class CameraViewModel: ObservableObject {
                 Task {
                     await self.settingsWriteTask?.value
                     do {
-                        let job: ExposureJob
+                        let job: ExposureJob?
                         if firstCapture {
-                            let record = try await self.exposureStore.begin(first: original, imported: false)
-                            job = ExposureJob(id: record.id, originalOnly: true, bufferedBytes: original.count)
+                            let record = try await self.exposureStore.begin(first: original, imported: false,
+                                                                           saveOriginal: !snapshot.usesColorLUT)
+                            job = record.firstSaved ? nil : ExposureJob(id: record.id, originalOnly: true,
+                                                                        bufferedBytes: original.count)
                         } else {
                             job = try await self.exposureStore.finish(second: original, parameters: snapshot,
                                                                       settings: settings)
                         }
-                        self.photoQueue.finishCapture(reservation, job: PhotoProcessingJob(original: Data(),
-                                                                                           parameters: snapshot,
-                                                                                           exposure: job))
+                        if let job {
+                            self.photoQueue.finishCapture(reservation, job: PhotoProcessingJob(original: Data(),
+                                                                                               parameters: snapshot,
+                                                                                               exposure: job))
+                        } else {
+                            self.photoQueue.cancelCapture(reservation)
+                        }
                     } catch { self.photoQueue.cancelCapture(reservation); self.show(error) }
                     await self.reloadExposureState()
                     self.isPreparingExposure = false

@@ -37,9 +37,15 @@ final class FilterEngine: @unchecked Sendable {
                includesGrain: Bool = true, grainSeed: UInt32 = 713_021) -> CIImage {
         if compare { return image }
         let source = (try? applyExternalLUT(to: image, adjustment: parameters.lut)) ?? image
-        let toned = applyMonochrome(to: source, parameters: parameters)
+        let toned = applyProfileTone(to: source, parameters: parameters)
+        guard !parameters.usesColorLUT else { return toned }
         guard includesGrain, parameters.grain.safeStrength > 0, supportsGrain else { return toned }
         return (try? FilmGrainFilter.apply(to: toned, settings: parameters.grain, seed: grainSeed)) ?? toned
+    }
+
+    private func applyProfileTone(to image: CIImage, parameters: FilterParameters) -> CIImage {
+        // The existing film grain and profile tone stages are designed for monochrome pixels.
+        parameters.usesColorLUT ? image : applyMonochrome(to: image, parameters: parameters)
     }
 
     private func applyExternalLUT(to image: CIImage, adjustment: LUTAdjustment?) throws -> CIImage {
@@ -147,7 +153,7 @@ final class FilterEngine: @unchecked Sendable {
                             bytesPerRow: rowBytes, size: CGSize(width: width, height: dimension),
                             format: .RGBAf, colorSpace: colorSpace)
         let source = try applyExternalLUT(to: image, adjustment: parameters.lut)
-        let toned = applyMonochrome(to: source, parameters: parameters)
+        let toned = applyProfileTone(to: source, parameters: parameters)
         var rgba = [Float](repeating: .nan, count: samples.count)
         rgba.withUnsafeMutableBytes { buffer in
             context.render(toned, toBitmap: buffer.baseAddress!, rowBytes: rowBytes,
@@ -158,7 +164,7 @@ final class FilterEngine: @unchecked Sendable {
 
     func jpeg(from data: Data, parameters: FilterParameters, grainSeed: UInt32 = 713_021,
               firstExposure: Data? = nil, exposureSettings: DoubleExposureSettings? = nil) throws -> Data {
-        if parameters.grain.safeStrength > 0 && !supportsGrain {
+        if !parameters.usesColorLUT && parameters.grain.safeStrength > 0 && !supportsGrain {
             throw CameraError.photoProcessingFailed
         }
         guard let image = CIImage(data: data, options: [.applyOrientationProperty: true]) else {
@@ -171,8 +177,9 @@ final class FilterEngine: @unchecked Sendable {
             source = DoubleExposureCompositor.compose(first: first, second: image, settings: exposureSettings)
         } else { source = image }
         let filtered = try applyExternalLUT(to: source, adjustment: parameters.lut)
-        let toned = applyMonochrome(to: filtered, parameters: parameters)
-        let result = try FilmGrainFilter.apply(to: toned, settings: parameters.grain, seed: grainSeed)
+        let toned = applyProfileTone(to: filtered, parameters: parameters)
+        let result = parameters.usesColorLUT ? toned :
+            try FilmGrainFilter.apply(to: toned, settings: parameters.grain, seed: grainSeed)
         var properties = image.properties
         // Pixel orientation has already been applied, so the output metadata must say upright.
         properties[kCGImagePropertyOrientation as String] = 1

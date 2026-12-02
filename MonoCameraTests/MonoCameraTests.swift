@@ -54,7 +54,75 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
                        "Changes to the draft are only persisted on Save")
     }
 
-    func testRemovingLUTChangesOnlyTheEditedProfileAndKeepsCapturedTablesAvailable() throws {
+    func testLUTLibrarySharesOneTableAcrossProfiles() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let repositoryURL = directory.appendingPathComponent("presets.json")
+        let store = CubeLUTStore(directory: directory.appendingPathComponent("luts"))
+        let cube = testCube(swapsRedAndBlue: true)
+        let first = try store.store(cube, name: "Shared")
+        let repository = PresetRepository(url: repositoryURL)
+        XCTAssertEqual(try repository.registerLUT(first), first)
+        XCTAssertNil(repository.selected.parameters.lut)
+
+        var draft = repository.selected.toneDraft
+        draft.select(first)
+        draft.active.contrast = 21
+        draft.active.lut?.strength = 70
+        XCTAssertTrue(repository.save(draft.active, for: 0, alternateTones: draft.alternatives))
+
+        let secondProfile = try XCTUnwrap(repository.create())
+        XCTAssertEqual(repository.state.lutLibrary, [first])
+        let reimported = try store.store(Data("# Same table\n".utf8) + cube, name: "Renamed")
+        XCTAssertEqual(try repository.registerLUT(reimported), first)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: store.directory.path), ["\(first.id).rgba"])
+
+        draft = repository.selected.toneDraft
+        draft.select(first)
+        XCTAssertEqual(draft.active.contrast, 0)
+        XCTAssertEqual(draft.active.lut?.strength, 100)
+        draft.active.contrast = -19
+        XCTAssertTrue(repository.save(draft.active, for: secondProfile.number, alternateTones: draft.alternatives))
+
+        let reloaded = PresetRepository(url: repositoryURL)
+        XCTAssertEqual(reloaded.state.lutLibrary, [first])
+        XCTAssertEqual(reloaded.selected.parameters.contrast, -19)
+        XCTAssertTrue(reloaded.select(0))
+        XCTAssertEqual(reloaded.selected.parameters.contrast, 21)
+        XCTAssertEqual(reloaded.selected.parameters.lut?.strength, 70)
+    }
+
+    func testVersionTwoProfilesMigrateActiveAndPreviouslyUsedLUTs() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("presets.json")
+        let first = CubeLUTReference(id: "first", name: "First", dimension: 2)
+        let second = CubeLUTReference(id: "second", name: "Second", dimension: 2)
+        var draft = ProfileToneDraft(active: .initialAA)
+        draft.select(first)
+        draft.active.contrast = 38
+        draft.select(second)
+        draft.active.lut?.strength = 54
+        var legacy = PresetState()
+        legacy.version = 2
+        legacy.presets[0].parameters = draft.active
+        legacy.presets[0].alternateTones = draft.alternatives
+        legacy.presets.append(FilterPreset(number: 1, parameters: draft.active))
+        let encoded = try JSONEncoder().encode(legacy)
+        var legacyFile = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        legacyFile.removeValue(forKey: "lutLibrary")
+        try JSONSerialization.data(withJSONObject: legacyFile).write(to: url)
+
+        let repository = PresetRepository(url: url)
+        XCTAssertEqual(repository.state.version, PresetState.currentVersion)
+        XCTAssertEqual(Set(repository.state.lutLibrary.map(\.id)), [first.id, second.id])
+        XCTAssertEqual(repository.state.lutLibrary.count, 2)
+        XCTAssertEqual(repository.state.presets, legacy.presets)
+        XCTAssertEqual(PresetRepository(url: url).state.lutLibrary, repository.state.lutLibrary)
+    }
+
+    func testRemovingSharedLUTRestoresManualProfilesAndKeepsCapturedTablesAvailable() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let repositoryURL = directory.appendingPathComponent("presets.json")
@@ -62,35 +130,42 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         let first = try store.store(testCube(swapsRedAndBlue: false), name: "First")
         let second = try store.store(testCube(swapsRedAndBlue: true), name: "Second")
         let repository = PresetRepository(url: repositoryURL)
+        _ = try repository.registerLUT(first)
+        _ = try repository.registerLUT(second)
         var draft = repository.selected.toneDraft
         draft.active.contrast = 32
         draft.select(first)
         draft.active.contrast = 75
-        let captured = draft.active
         draft.select(second)
         draft.active.grain.strength = 29
         XCTAssertTrue(repository.save(draft.active, for: 0, alternateTones: draft.alternatives))
         let otherProfile = try XCTUnwrap(repository.create())
-        XCTAssertTrue(repository.save(captured, for: otherProfile.number))
+        draft = repository.selected.toneDraft
+        draft.active.contrast = -18
+        draft.select(first)
+        draft.active.lut?.strength = 37
+        let captured = draft.active
+        XCTAssertTrue(repository.save(captured, for: otherProfile.number, alternateTones: draft.alternatives))
         XCTAssertTrue(repository.select(0))
 
-        draft.removeLUT(first)
-        XCTAssertEqual(draft.active.lut?.reference, second)
-        XCTAssertEqual(draft.luts, [second])
-        draft.removeLUT(second)
-        XCTAssertNil(draft.active.lut)
-        XCTAssertEqual(draft.active.contrast, 32)
-        XCTAssertEqual(draft.active.grain.strength, 29)
-        XCTAssertTrue(draft.luts.isEmpty)
-        XCTAssertEqual(repository.selected.toneDraft.luts, [first, second])
+        try repository.removeLUT(first)
+        XCTAssertEqual(repository.state.lutLibrary, [second])
+        XCTAssertEqual(repository.selected.parameters.lut?.reference, second)
+        XCTAssertEqual(repository.selected.toneDraft.luts, [second])
+        let otherAfterRemoval = try XCTUnwrap(repository.state.presets.first { $0.number == otherProfile.number })
+        XCTAssertNil(otherAfterRemoval.parameters.lut)
+        XCTAssertEqual(otherAfterRemoval.parameters.contrast, -18)
+        XCTAssertTrue(otherAfterRemoval.toneDraft.luts.isEmpty)
 
-        XCTAssertTrue(repository.save(draft.active, for: 0, alternateTones: draft.alternatives))
+        try repository.removeLUT(second)
         let reloaded = PresetRepository(url: repositoryURL)
+        XCTAssertTrue(reloaded.state.lutLibrary.isEmpty)
         XCTAssertTrue(reloaded.selected.toneDraft.luts.isEmpty)
-        XCTAssertTrue(reloaded.select(otherProfile.number))
-        XCTAssertEqual(reloaded.selected.parameters, captured)
-        XCTAssertNoThrow(try store.load(first))
+        XCTAssertEqual(reloaded.selected.parameters.contrast, 32)
+        XCTAssertEqual(reloaded.selected.parameters.grain.strength, 29)
+        XCTAssertNoThrow(try store.load(XCTUnwrap(captured.lut).reference))
         XCTAssertNoThrow(try store.load(second))
+        draft = reloaded.selected.toneDraft
         draft.select(first)
         XCTAssertEqual(draft.active.contrast, 0)
     }
@@ -133,6 +208,54 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(values[32 * 33 * 4], 0.2, accuracy: 0.01)
         XCTAssertEqual(values[32 * 33 * 33 * 4], 0.5, accuracy: 0.01)
         XCTAssertEqual(values[values.count - 4], 0.8, accuracy: 0.01)
+    }
+
+    func testLegacyLUTDefaultsToMonochromeAndColorModeRoundTrips() throws {
+        let json = #"{"reference":{"id":"sample","name":"Sample","dimension":2},"strength":54}"#
+        let legacy = try JSONDecoder().decode(LUTAdjustment.self, from: Data(json.utf8))
+        var parameters = FilterParameters.initialAA
+        parameters.lut = legacy
+        XCTAssertFalse(parameters.usesColorLUT)
+        parameters.lut?.preservesColor = true
+        let restored = try JSONDecoder().decode(FilterParameters.self, from: JSONEncoder().encode(parameters))
+        XCTAssertTrue(restored.usesColorLUT)
+        XCTAssertEqual(restored.lut?.strength, 54)
+        XCTAssertFalse(FilterParameters.initialAA.usesColorLUT)
+    }
+
+    func testColorLUTKeepsColorInPreviewAndSavesOnlyProcessedJPEG() async throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal unavailable") }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = CubeLUTStore(directory: directory)
+        let reference = try store.store(testCube(swapsRedAndBlue: true), name: "Swap")
+        let engine = FilterEngine(metalDevice: device, lutStore: store)
+        let source = CIImage(color: CIColor(red: 0.9, green: 0.25, blue: 0.1))
+            .cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+        let original = try XCTUnwrap(engine.context.jpegRepresentation(of: source, colorSpace: engine.colorSpace))
+        var settings = FilterParameters.initialAA
+        settings.lut = LUTAdjustment(reference: reference, preservesColor: true)
+        settings.grain.strength = 75
+        let preview = pixels(engine.apply(source, parameters: settings), engine: engine)
+        XCTAssertGreaterThan(Int(preview[2]) - Int(preview[0]), 140)
+        let saver = LUTPhotoSaveProbe()
+        let job = PhotoProcessingJob(original: original, parameters: settings)
+        let result = await PhotoLibraryService.saveSingle(job, engine: engine, save: { await saver.save($0, type: $1) })
+        guard case .saved = result else { return XCTFail("Expected the color JPEG to be saved") }
+        let writes = await saver.writes
+        XCTAssertEqual(writes.count, 1)
+        let write = try XCTUnwrap(writes.first)
+        XCTAssertEqual(write.type, .jpeg)
+        XCTAssertNotEqual(write.data, original)
+        let saved = try XCTUnwrap(CIImage(data: write.data))
+        let savedPixels = pixels(saved, engine: engine)
+        XCTAssertGreaterThan(Int(savedPixels[2]) - Int(savedPixels[0]), 140)
+        let exported = try CubeLUT.parse(engine.exportTone(parameters: settings, dimension: 2))
+        let samples = exported.rgba.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        XCTAssertEqual(samples[4], 0, accuracy: 0.001)
+        XCTAssertEqual(samples[5], 0, accuracy: 0.001)
+        XCTAssertEqual(samples[6], 1, accuracy: 0.001)
+        XCTAssertEqual(samples[7], 1, accuracy: 0.001)
     }
 
     private func testCube(swapsRedAndBlue: Bool) -> Data {
@@ -707,6 +830,15 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         engine.context.render(image, toBitmap: &bytes, rowBytes: Int(image.extent.width) * 4,
                               bounds: image.extent, format: .RGBA8, colorSpace: engine.colorSpace)
         return bytes
+    }
+}
+
+private actor LUTPhotoSaveProbe {
+    private(set) var writes: [(data: Data, type: UTType)] = []
+
+    func save(_ data: Data, type: UTType) -> Bool {
+        writes.append((data, type))
+        return true
     }
 }
 

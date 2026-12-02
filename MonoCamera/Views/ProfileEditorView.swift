@@ -20,7 +20,8 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
                 .disabled(!model.canShutter)
                 .accessibilityLabel("Снять фото с текущими настройками")
                 .background {
-                    VolumeButtonShutter(isEnabled: model.canShutter && !model.showsError, shutter: model.shutter)
+                    VolumeButtonShutter(isEnabled: model.canShutter && !model.showsError && !showsLUTLibrary,
+                                        shutter: model.shutter)
                 }
                 .padding(.trailing, CameraUIStyle.Editor.headerButtonSpacing)
                 Button("Cancel") { model.cancel() }
@@ -50,23 +51,27 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
                         .toggleStyle(MonochromeToggleStyle())
                         .font(CameraUIStyle.Typography.body)
                     shutterDelayControls
-                    FilmGrainControls(
-                        settings: model.draft.grain,
-                        previewEnabled: Binding(get: { model.shootingSettings.grainPreviewEnabled },
-                                                set: model.setGrainPreview),
-                        onBrand: model.updateGrainBrand,
-                        onISO: model.updateGrainISO,
-                        onStrength: model.updateGrainStrength
-                    )
+                    if !model.draft.usesColorLUT {
+                        FilmGrainControls(
+                            settings: model.draft.grain,
+                            previewEnabled: Binding(get: { model.shootingSettings.grainPreviewEnabled },
+                                                    set: model.setGrainPreview),
+                            onBrand: model.updateGrainBrand,
+                            onISO: model.updateGrainISO,
+                            onStrength: model.updateGrainStrength
+                        )
+                    }
                     Divider().padding(.vertical, CameraUIStyle.Editor.sectionInset)
                     lutControls
                     ProfileLevelsView(parameters: model.draft, histogram: model.histogram, levelChannel: $levelChannel,
                                       display: $levelsDisplay, onUpdate: model.updateLevels, liveFrame: liveFrame)
-                    Divider().padding(.vertical, CameraUIStyle.Editor.sectionInset)
-                    editorSlider("RED", value: model.draft.redWeight, range: 0...1) { model.updateWeight(0, value: $0) }
-                    editorSlider("GREEN", value: model.draft.greenWeight, range: 0...1) { model.updateWeight(1, value: $0) }
-                    editorSlider("BLUE", value: model.draft.blueWeight, range: 0...1) { model.updateWeight(2, value: $0) }
-                    editorSlider("CONTRAST", value: model.draft.contrast, range: -100...100) { model.updateContrast($0) }
+                    if !model.draft.usesColorLUT {
+                        Divider().padding(.vertical, CameraUIStyle.Editor.sectionInset)
+                        editorSlider("RED", value: model.draft.redWeight, range: 0...1) { model.updateWeight(0, value: $0) }
+                        editorSlider("GREEN", value: model.draft.greenWeight, range: 0...1) { model.updateWeight(1, value: $0) }
+                        editorSlider("BLUE", value: model.draft.blueWeight, range: 0...1) { model.updateWeight(2, value: $0) }
+                        editorSlider("CONTRAST", value: model.draft.contrast, range: -100...100) { model.updateContrast($0) }
+                    }
                     Button("Reset") { model.reset() }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, CameraUIStyle.Editor.sectionInset)
@@ -78,7 +83,7 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
         .foregroundStyle(CameraUIStyle.Palette.foreground)
         .background(CameraUIStyle.Palette.panel)
         .sheet(isPresented: $showsLUTLibrary) {
-            ProfileLUTLibrary(model: model)
+            LUTLibraryView(model: model, selectsForProfile: true)
         }
         .alert("MonoCamera", isPresented: Binding(
             get: { model.showsError && !showsLUTLibrary }, set: { model.showsError = $0 }
@@ -148,43 +153,57 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
     }
 }
 
-private struct ProfileLUTLibrary<Model: CameraScreenModel>: View {
+struct LUTLibraryView<Model: CameraScreenModel>: View {
     @ObservedObject var model: Model
+    var selectsForProfile = false
     @Environment(\.dismiss) private var dismiss
     @State private var showsImporter = false
     @State private var showsExporter = false
     @State private var exportedLUT: LUTDocument?
     @State private var task: Task<Void, Never>?
+    @State private var pendingRemoval: CubeLUTReference?
+    @State private var errorMessage: String?
 
     var body: some View {
-        let references = model.availableLUTs
+        let references = model.availableLUTs.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         let nameCounts = Dictionary(grouping: references, by: \.name)
         NavigationStack {
             VStack(spacing: 0) {
                 HStack {
-                    Button("Импорт", systemImage: "folder") { showsImporter = true }
-                    Spacer()
-                    Button("Экспорт тона", systemImage: "square.and.arrow.up") {
-                        runTask {
-                            let data = try await model.exportLUT()
-                            try Task.checkCancellation()
-                            exportedLUT = LUTDocument(data: data)
-                            showsExporter = true
-                        }
+                    Button {
+                        do { try model.setLUTColorEnabled(!model.draft.usesColorLUT) }
+                        catch { errorMessage = error.localizedDescription }
+                    } label: {
+                        Label("В цвете", systemImage: model.draft.usesColorLUT ? "checkmark.circle.fill" : "circle")
                     }
+                    .accessibilityValue(model.draft.usesColorLUT ? "Включено" : "Выключено")
+                    .disabled(model.draft.lut == nil || model.drawSummary != nil || model.isApplyingDraw)
+                    Spacer()
+                    Button("Импорт", systemImage: "folder") { showsImporter = true }
                 }
                 .padding(.horizontal, CameraUIStyle.Editor.sideInset)
                 .padding(.vertical, CameraUIStyle.Editor.sliderSpacing)
                 Divider()
                 List {
-                    selectionButton("Вручную", reference: nil)
-                        .listRowBackground(CameraUIStyle.Palette.panel)
+                    if selectsForProfile {
+                        selectionButton("Вручную", reference: nil)
+                            .listRowBackground(CameraUIStyle.Palette.panel)
+                    } else if references.isEmpty {
+                        Text("Нет импортированных LUT")
+                            .foregroundStyle(CameraUIStyle.Palette.secondary)
+                            .listRowBackground(CameraUIStyle.Palette.panel)
+                    }
                     ForEach(references) { reference in
                         let name = (nameCounts[reference.name]?.count ?? 0) > 1
                             ? "\(reference.name) · \(reference.id.prefix(6))" : reference.name
                         HStack {
-                            selectionButton(name, reference: reference)
-                            Button(role: .destructive) { model.removeLUT(reference) } label: {
+                            if selectsForProfile {
+                                selectionButton(name, reference: reference)
+                            } else {
+                                Text(name)
+                                Spacer()
+                            }
+                            Button(role: .destructive) { pendingRemoval = reference } label: {
                                 Image(systemName: "trash")
                                     .foregroundStyle(.red)
                                     .frame(minWidth: 44, minHeight: 44)
@@ -201,9 +220,25 @@ private struct ProfileLUTLibrary<Model: CameraScreenModel>: View {
             .disabled(task != nil)
             .foregroundStyle(CameraUIStyle.Palette.foreground)
             .background(CameraUIStyle.Palette.panel)
-            .navigationTitle("Таблицы LUT")
+            .navigationTitle("Библиотека LUT")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if selectsForProfile {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            runTask {
+                                let data = try await model.exportLUT()
+                                try Task.checkCancellation()
+                                exportedLUT = LUTDocument(data: data)
+                                showsExporter = true
+                            }
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                        .accessibilityLabel("Экспорт тона")
+                        .disabled(task != nil)
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Готово") { dismiss() }
                 }
@@ -211,17 +246,29 @@ private struct ProfileLUTLibrary<Model: CameraScreenModel>: View {
         }
         .tint(CameraUIStyle.Palette.foreground)
         .fileImporter(isPresented: $showsImporter, allowedContentTypes: LUTDocument.importableContentTypes) { result in
-            runTask { try await model.importLUT(result.get()) }
+            runTask { try await model.importLUT(result.get(), selectForProfile: selectsForProfile) }
         }
         .fileExporter(isPresented: $showsExporter, document: exportedLUT, contentType: LUTDocument.contentType,
                       defaultFilename: "MonoCamera-\(model.selectedProfileLabel).cube") { result in
             exportedLUT = nil
-            if case .failure(let error) = result { model.reportImportError(error) }
+            if case .failure(let error) = result { errorMessage = error.localizedDescription }
         }
-        .alert("MonoCamera", isPresented: $model.showsError) {
+        .confirmationDialog("Удалить LUT из библиотеки?", isPresented: Binding(
+            get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }
+        ), titleVisibility: .visible, presenting: pendingRemoval) { reference in
+            Button("Удалить для всех профилей", role: .destructive) {
+                do { try model.removeLUT(reference) }
+                catch { errorMessage = error.localizedDescription }
+            }
+        } message: { reference in
+            Text("«\(reference.name)» и её настройки будут удалены из всех профилей. Профили с этой активной LUT вернутся к ручным настройкам.")
+        }
+        .alert("MonoCamera", isPresented: Binding(
+            get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } }
+        ), presenting: errorMessage) { _ in
             Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.errorMessage)
+        } message: { message in
+            Text(message)
         }
         .onDisappear { task?.cancel() }
     }
@@ -246,7 +293,7 @@ private struct ProfileLUTLibrary<Model: CameraScreenModel>: View {
         task = Task {
             defer { task = nil }
             do { try await work() }
-            catch { if !Task.isCancelled { model.reportImportError(error) } }
+            catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
         }
     }
 }

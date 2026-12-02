@@ -23,7 +23,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Камера нужна для чёрно-белой съёмки.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Разрешите сохранять чёрно-белый снимок и цветной оригинал.</string>
+	<string>Разрешите сохранять снимки MonoCamera в «Фото».</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UIStatusBarStyle</key>

@@ -33,6 +33,13 @@ struct FilterPreset: Codable, Equatable, Identifiable, Sendable {
     var label: String { number == 0 ? "AA" : (name ?? String(number)) }
     var toneDraft: ProfileToneDraft { ProfileToneDraft(active: parameters, alternatives: alternateTones) }
 
+    mutating func removeLUT(_ reference: CubeLUTReference) {
+        var draft = toneDraft
+        draft.removeLUT(reference)
+        parameters = draft.active
+        alternateTones = draft.alternatives
+    }
+
     init(number: Int, parameters: FilterParameters, shootingSettings: ProfileShootingSettings = .initial) {
         self.number = number
         self.parameters = parameters
@@ -96,10 +103,21 @@ struct ProfileToneDraft: Sendable {
 }
 
 struct PresetState: Codable, Sendable {
-    static let currentVersion = 2
+    static let currentVersion = 3
     var version: Int = currentVersion
     var presets: [FilterPreset] = [FilterPreset(number: 0, parameters: .initialAA)]
     var selectedNumber: Int = 0
+    var lutLibrary: [CubeLUTReference] = []
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decode(Int.self, forKey: .version)
+        presets = try container.decode([FilterPreset].self, forKey: .presets)
+        selectedNumber = try container.decode(Int.self, forKey: .selectedNumber)
+        lutLibrary = try container.decodeIfPresent([CubeLUTReference].self, forKey: .lutLibrary) ?? []
+    }
 }
 
 final class PresetRepository {
@@ -119,12 +137,17 @@ final class PresetRepository {
             if !valid.presets.contains(where: { $0.number == valid.selectedNumber }) {
                 valid.selectedNumber = 0
             }
-            let needsMigration = valid.version == 1
-            if needsMigration {
-                valid.version = PresetState.currentVersion
+            if valid.version == 1 {
                 for index in valid.presets.indices {
                     valid.presets[index].shootingSettings = legacyShootingSettings
                 }
+            }
+            let needsMigration = valid.version < PresetState.currentVersion
+            if needsMigration {
+                var seen = Set<String>()
+                valid.lutLibrary = valid.presets.flatMap { $0.toneDraft.luts }
+                    .filter { seen.insert($0.id).inserted }
+                valid.version = PresetState.currentVersion
             }
             state = valid
             if needsMigration { persist() }
@@ -136,6 +159,30 @@ final class PresetRepository {
 
     var selected: FilterPreset {
         state.presets.first(where: { $0.number == state.selectedNumber })!
+    }
+
+    func registerLUT(_ reference: CubeLUTReference) throws -> CubeLUTReference {
+        if let existing = state.lutLibrary.first(where: { $0.id == reference.id }) { return existing }
+        state.lutLibrary.append(reference)
+        guard persist() else {
+            state.lutLibrary.removeLast()
+            throw CubeLUTError.librarySaveFailed
+        }
+        return reference
+    }
+
+    func removeLUT(_ reference: CubeLUTReference) throws {
+        guard let index = state.lutLibrary.firstIndex(where: { $0.id == reference.id }) else { return }
+        let previous = state
+        state.lutLibrary.remove(at: index)
+        for index in state.presets.indices {
+            state.presets[index].removeLUT(reference)
+        }
+        // The shared file can still be in use by a capture or a persisted double-exposure job.
+        guard persist() else {
+            state = previous
+            throw CubeLUTError.librarySaveFailed
+        }
     }
 
     @discardableResult

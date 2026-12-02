@@ -9,6 +9,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     @State private var profileToRename: FilterPreset?
     @State private var showsPrivacyPolicy = false
     @State private var showsPhotoPicker = false
+    @State private var showsLUTLibrary = false
 
     private var usingDrawSettings: Bool { model.drawSummary != nil || model.isApplyingDraw }
 
@@ -63,7 +64,8 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                 .background {
                     VolumeButtonShutter(isEnabled: model.canShutter && !isLoadingPhoto && !showsPhotoPicker
                                         && !model.editorVisible && !model.exposureControlsVisible
-                                        && !model.showsError && !showsPrivacyPolicy && profileToRename == nil,
+                                        && !model.showsError && !showsPrivacyPolicy && !showsLUTLibrary
+                                        && profileToRename == nil,
                                         shutter: model.shutter)
                 }
                 Spacer()
@@ -82,6 +84,9 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         .sheet(isPresented: $showsPrivacyPolicy) {
             PrivacyPolicyView()
         }
+        .sheet(isPresented: $showsLUTLibrary) {
+            LUTLibraryView(model: model)
+        }
     }
 
     private var captureModeControl: some View {
@@ -92,6 +97,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                     Button("Двойная экспозиция", systemImage: "square.on.square") { model.setExposureEnabled(true) }
                 }
                 Section("Настройки камеры") {
+                    Button("Библиотека LUT", systemImage: "square.stack") { showsLUTLibrary = true }
                     Toggle("Жребий", isOn: Binding(get: { model.drawEnabled }, set: model.setDrawEnabled))
                         .disabled(model.isApplyingDraw || model.isCapturing)
                 }

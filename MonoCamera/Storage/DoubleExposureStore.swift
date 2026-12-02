@@ -7,6 +7,7 @@ struct ExposureRecord: Codable, Identifiable, Sendable {
     var id: UUID
     var imported: Bool
     var stage: ExposureRecordStage = .waiting
+    // An original is also settled when the shot did not request a separate copy.
     var firstSaved: Bool
     var secondSaved = false
     var resultSaved = false
@@ -78,10 +79,10 @@ actor DoubleExposureStore {
         try persist()
     }
 
-    func begin(first data: Data, imported: Bool) throws -> ExposureRecord {
+    func begin(first data: Data, imported: Bool, saveOriginal: Bool = true) throws -> ExposureRecord {
         guard state.activeID == nil, state.records.count < 3 else { throw CameraError.exposureQueueFull }
         try validate(data)
-        let record = ExposureRecord(id: UUID(), imported: imported, firstSaved: imported,
+        let record = ExposureRecord(id: UUID(), imported: imported, firstSaved: imported || !saveOriginal,
                                     settings: state.settings, firstBytes: data.count)
         let folder = directory.appendingPathComponent(record.id.uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -102,6 +103,7 @@ actor DoubleExposureStore {
         try data.write(to: sourceURL(id, second: true), options: .atomic)
         let previous = state
         state.records[i].secondBytes = data.count
+        state.records[i].secondSaved = parameters.usesColorLUT
         state.records[i].parameters = parameters
         state.records[i].settings = settings
         state.records[i].stage = .pending

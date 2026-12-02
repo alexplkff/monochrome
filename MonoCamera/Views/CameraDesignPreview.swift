@@ -26,7 +26,7 @@ final class CameraDesignModel: CameraScreenModel {
         get { toneDraft.active }
         set { toneDraft.active = newValue }
     }
-    var availableLUTs: [CubeLUTReference] { toneDraft.luts }
+    @Published private(set) var availableLUTs: [CubeLUTReference] = []
     @Published var shootingSettings = ProfileShootingSettings.initial
     @Published var editorVisible = false
     @Published var errorMessage = ""
@@ -79,7 +79,9 @@ final class CameraDesignModel: CameraScreenModel {
         }
         draft.grain.strength = 50
         if scene == .profileLUT {
-            toneDraft.select(CubeLUTReference(id: "sample", name: "Горный свет", dimension: 33))
+            let reference = CubeLUTReference(id: "sample", name: "Горный свет", dimension: 33)
+            availableLUTs = [reference]
+            toneDraft.select(reference)
         }
         presets[0].parameters = draft
         presets[0].alternateTones = toneDraft.alternatives
@@ -130,11 +132,18 @@ final class CameraDesignModel: CameraScreenModel {
     func updateWeight(_ channel: Int, value: Float) { draft.setWeight(channel, to: value) }
     func updateContrast(_ value: Float) { draft.contrast = value }
     func selectLUT(_ reference: CubeLUTReference?) { toneDraft.select(reference) }
-    func removeLUT(_ reference: CubeLUTReference) { toneDraft.removeLUT(reference) }
+    func removeLUT(_ reference: CubeLUTReference) {
+        availableLUTs.removeAll { $0.id == reference.id }
+        for index in presets.indices { presets[index].removeLUT(reference) }
+        toneDraft.removeLUT(reference)
+    }
     func updateLUTStrength(_ value: Float) { draft.lut?.strength = value }
-    func importLUT(_ url: URL) async throws {
-        selectLUT(CubeLUTReference(id: url.absoluteString, name: url.deletingPathExtension().lastPathComponent,
-                                   dimension: 2))
+    func setLUTColorEnabled(_ enabled: Bool) { draft.lut?.preservesColor = enabled }
+    func importLUT(_ url: URL, selectForProfile: Bool) async throws {
+        let reference = CubeLUTReference(id: url.absoluteString, name: url.deletingPathExtension().lastPathComponent,
+                                         dimension: 2)
+        if !availableLUTs.contains(where: { $0.id == reference.id }) { availableLUTs.append(reference) }
+        if selectForProfile { selectLUT(reference) }
     }
     func exportLUT() async throws -> Data { throw CubeLUTError.exportFailed }
     func updateGrainBrand(_ brand: GrainBrand) { draft.grain.brand = brand }

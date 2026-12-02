@@ -142,6 +142,33 @@ final class DoubleExposureTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(calls.count, 2)
     }
 
+    func testColorLUTCompositionRetryOnlySavesFinalPhoto() async throws {
+        let directory = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = try photo(0.3), second = try photo(0.6)
+        var parameters = FilterParameters.initialAA
+        let reference = CubeLUTReference(id: "sample", name: "Sample", dimension: 2)
+        parameters.lut = LUTAdjustment(reference: reference, preservesColor: true)
+        let store = DoubleExposureStore(directory: directory)
+        let record = try await store.begin(first: first, imported: false, saveOriginal: !parameters.usesColorLUT)
+        XCTAssertTrue(record.firstSaved)
+        _ = try await store.finish(second: second, parameters: parameters, settings: DoubleExposureSettings())
+
+        let reopened = DoubleExposureStore(directory: directory)
+        let job = try await reopened.retry(record.id)
+        let jpeg = Data([123])
+        let saver = ExposureSaveProbe(result: jpeg, failResult: false)
+        let result = await ExposureProcessor.process(job, store: reopened, render: { a, b, settings, _, _ in
+            XCTAssertTrue(settings.usesColorLUT)
+            XCTAssertEqual(a, first)
+            XCTAssertEqual(b, second)
+            return jpeg
+        }, save: { await saver.save($0) })
+        guard case .saved = result else { return XCTFail("Expected only the color composition to be saved") }
+        let calls = await saver.calls
+        XCTAssertEqual(calls, [jpeg])
+    }
+
     func testCancelBeforeOriginalWriteStillPreservesThatWrite() async throws {
         let directory = tempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

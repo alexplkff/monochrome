@@ -8,12 +8,12 @@ let package = Package(
     products: [.library(name: "MonoCameraCore", targets: ["MonoCameraCore"])],
     targets: [
         .target(name: "MonoCameraCore", path: "MonoCamera",
-                exclude: ["App", "Rendering", "Storage/PhotoLibraryService.swift", "Views", "Info.plist",
+                exclude: ["App", "Rendering", "Views", "Info.plist",
                           "Assets.xcassets", "Camera/CameraController.swift", "PrivacyInfo.xcprivacy"],
                 sources: ["Filters/CameraDraw.swift", "Filters/FilterParameters.swift", "Filters/FilterEngine.swift", "Filters/FilmGrainFilter.swift",
                           "Filters/DoubleExposure.swift", "Filters/CubeLUT.swift", "Storage/DoubleExposureStore.swift",
                           "Presets/PresetRepository.swift", "Camera/CameraError.swift", "Camera/CameraLens.swift",
-                          "Storage/PhotoProcessingQueue.swift"]),
+                          "Storage/PhotoProcessingQueue.swift", "Storage/PhotoLibraryService.swift"]),
         .testTarget(name: "MonoCameraCoreTests", dependencies: ["MonoCameraCore"],
                     path: "MonoCameraTests")
     ]

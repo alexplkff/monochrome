@@ -14,6 +14,22 @@ struct ProfileLevelsView<LiveFrame: View>: View {
     @ViewBuilder let liveFrame: () -> LiveFrame
     @State private var activeHandle: Int? = nil
     var body: some View {
+        if parameters.usesColorLUT {
+            previewFrame.frame(height: CameraUIStyle.Levels.displayHeight)
+        } else {
+            monochromeControls
+        }
+    }
+
+    private var previewFrame: some View {
+        liveFrame()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(CameraUIStyle.Palette.background)
+            .clipped()
+            .accessibilityLabel(parameters.usesColorLUT ? "Живой цветной кадр" : "Живой чёрно-белый кадр")
+    }
+
+    private var monochromeControls: some View {
         VStack(spacing: CameraUIStyle.Editor.profileSpacing) {
             HStack {
                 Text("УРОВНИ")
@@ -37,11 +53,7 @@ struct ProfileLevelsView<LiveFrame: View>: View {
                             .gesture(graphGesture(width: geometry.size.width))
                     }
                 case .live:
-                    liveFrame()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(CameraUIStyle.Palette.background)
-                        .clipped()
-                        .accessibilityLabel("Живой чёрно-белый кадр")
+                    previewFrame
                 }
             }
             .frame(height: CameraUIStyle.Levels.displayHeight)

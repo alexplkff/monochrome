@@ -91,6 +91,8 @@ struct FilterParameters: Codable, Equatable, Sendable {
     var grain: GrainSettings = .initial
     var lut: LUTAdjustment?
 
+    var usesColorLUT: Bool { lut?.preservesColor == true }
+
     private enum CodingKeys: String, CodingKey {
         case redWeight, greenWeight, blueWeight, contrast
         case masterLevels, redLevels, greenLevels, blueLevels
