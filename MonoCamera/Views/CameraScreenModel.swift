@@ -19,6 +19,8 @@ protocol CameraScreenModel: ObservableObject {
     var isWaitingForShutter: Bool { get }
     var exposureBias: Float { get }
     var exposureRange: ClosedRange<Float> { get }
+    var canAdjustExposure: Bool { get }
+    var isDrawExposureManual: Bool { get }
     var availableLenses: [CameraLensOption] { get }
     var selectedLens: CameraLens { get }
     var isSwitchingLens: Bool { get }
@@ -32,7 +34,6 @@ protocol CameraScreenModel: ObservableObject {
     var drawEnabled: Bool { get }
     var drawSummary: String? { get }
     var canRollDraw: Bool { get }
-    var drawAwaitingShot: Bool { get }
     var canResumeDraw: Bool { get }
     var isApplyingDraw: Bool { get }
     var canShutter: Bool { get }

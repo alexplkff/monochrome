@@ -12,8 +12,12 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     @State private var showsPrivacyPolicy = false
     @State private var showsPhotoPicker = false
     @State private var showsLUTLibrary = false
+    @State private var editingExposureBias: Float?
 
     private var usingDrawSettings: Bool { model.drawSummary != nil || model.isApplyingDraw }
+    private var shutterAvailable: Bool {
+        model.canShutter && !isLoadingPhoto && editingExposureBias == nil
+    }
     private var isMainCameraVisible: Bool {
         !isLoadingPhoto && !showsPhotoPicker && !model.editorVisible && !model.exposureControlsVisible
             && !model.showsError && !showsPrivacyPolicy && !showsLUTLibrary && profileToRename == nil
@@ -48,11 +52,8 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             }
             .padding(.horizontal, CameraUIStyle.Camera.sideInset)
             .frame(height: CameraUIStyle.Camera.profileRowHeight)
-            if usingDrawSettings {
-                drawSettings
-            } else {
-                exposureControl
-            }
+            if usingDrawSettings { drawSettings }
+            exposureControl
             HStack {
                 Button { model.toggleEditor() } label: {
                     Image(systemName: "slider.horizontal.3")
@@ -69,11 +70,11 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                         .overlay(Circle().stroke(CameraUIStyle.Palette.foreground, lineWidth: CameraUIStyle.Camera.shutterRingWidth)
                             .frame(width: CameraUIStyle.Camera.shutterRingSize, height: CameraUIStyle.Camera.shutterRingSize))
                 }
-                .disabled(!model.canShutter || isLoadingPhoto)
-                .opacity(model.canShutter && !isLoadingPhoto ? 1 : CameraUIStyle.Camera.disabledShutterOpacity)
+                .disabled(!shutterAvailable)
+                .opacity(shutterAvailable ? 1 : CameraUIStyle.Camera.disabledShutterOpacity)
                 .accessibilityLabel("Снять фото")
                 .background {
-                    VolumeButtonShutter(isEnabled: model.canShutter && isMainCameraVisible,
+                    VolumeButtonShutter(isEnabled: shutterAvailable && isMainCameraVisible,
                                         shutter: model.shutter)
                 }
                 Spacer()
@@ -111,7 +112,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                 Section("Настройки камеры") {
                     Button("Библиотека LUT", systemImage: "square.stack") { showsLUTLibrary = true }
                     Toggle("Жребий", isOn: Binding(get: { model.drawEnabled }, set: model.setDrawEnabled))
-                        .disabled(model.isApplyingDraw || model.isCapturing)
+                        .disabled(model.isApplyingDraw || model.isCapturing || editingExposureBias != nil)
                 }
             } label: {
                 HStack(spacing: CameraUIStyle.Camera.modeLabelSpacing) {
@@ -128,6 +129,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             .disabled(model.isCapturing || model.isPreparingExposure || isLoadingPhoto)
             .accessibilityIdentifier("captureModeMenu")
             Spacer(minLength: 0)
+
             if model.exposureEnabled && !usingDrawSettings {
                 Text(model.hasExposureFirst ? "Кадр 2/2" : "Кадр 1/2")
                     .foregroundStyle(CameraUIStyle.Palette.frameCounter)
@@ -158,17 +160,23 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     }
 
     private var drawButton: some View {
-        let actionTitle = model.canResumeDraw ? "Продолжить жребий" : "Бросить жребий"
+        let actionTitle = if model.drawSummary != nil {
+            "Перекинуть жребий"
+        } else if model.canResumeDraw {
+            "Продолжить жребий"
+        } else {
+            "Бросить жребий"
+        }
+        let enabled = model.canRollDraw && !isLoadingPhoto && editingExposureBias == nil
         return Button(action: model.rollDraw) {
-            Label(model.drawAwaitingShot ? "Сначала снимите кадр" : actionTitle,
-                  systemImage: model.drawAwaitingShot ? "lock" : "dice")
+            Label(actionTitle, systemImage: "dice")
                 .font(CameraUIStyle.Typography.captureMode)
                 .padding(.horizontal, CameraUIStyle.Camera.profileHorizontalPadding)
                 .frame(minHeight: CameraUIStyle.Camera.profileRowHeight)
                 .contentShape(Rectangle())
         }
-        .foregroundStyle(model.canRollDraw ? CameraUIStyle.Palette.foreground : CameraUIStyle.Palette.secondary)
-        .disabled(!model.canRollDraw || isLoadingPhoto)
+        .foregroundStyle(enabled ? CameraUIStyle.Palette.foreground : CameraUIStyle.Palette.secondary)
+        .disabled(!enabled)
     }
 
     private var drawSettings: some View {
@@ -186,7 +194,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         }
         .font(CameraUIStyle.Typography.exposure)
         .foregroundStyle(CameraUIStyle.Palette.foreground)
-        .frame(maxWidth: .infinity, minHeight: CameraUIStyle.Camera.exposureHeight, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, CameraUIStyle.Camera.sideInset)
         .padding(.bottom, CameraUIStyle.Camera.exposureBottomInset)
     }
@@ -277,13 +285,23 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     }
 
     private var exposureControl: some View {
-        HStack(spacing: CameraUIStyle.Camera.exposureSpacing) {
+        let range = model.exposureRange
+        let sliderRange = range.lowerBound < range.upperBound ? range : CameraController.preferredExposureRange
+        let value = editingExposureBias ?? model.exposureBias
+        let bias = Binding(get: { editingExposureBias ?? model.exposureBias }, set: {
+            if editingExposureBias != nil {
+                editingExposureBias = $0
+            } else {
+                model.updateExposure($0)
+            }
+        })
+        return HStack(spacing: CameraUIStyle.Camera.exposureSpacing) {
             Text("EV")
-            Slider(value: Binding(get: { model.exposureBias }, set: { model.updateExposure($0) }),
-                   in: model.exposureRange)
+            Slider(value: bias, in: sliderRange, onEditingChanged: editExposure)
                 .tint(CameraUIStyle.Palette.foreground)
-                .disabled(!model.cameraReady || model.isSwitchingLens)
-            Text(String(format: "%+.1f", model.exposureBias))
+                .disabled(!model.canAdjustExposure)
+                .accessibilityLabel("EV")
+            Text(String(format: "%+.1f", value))
                 .frame(width: CameraUIStyle.Camera.exposureValueWidth, alignment: .trailing)
         }
         .font(CameraUIStyle.Typography.exposure)
@@ -293,6 +311,20 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         .background(CameraUIStyle.Palette.controlBackground, in: CameraUIStyle.Camera.pillShape)
         .padding(.horizontal, CameraUIStyle.Camera.sideInset)
         .padding(.bottom, CameraUIStyle.Camera.exposureBottomInset)
+        .onChange(of: model.canAdjustExposure) { _, available in
+            if !available { editingExposureBias = nil }
+        }
+    }
+
+    private func editExposure(_ editing: Bool) {
+        guard model.isDrawExposureManual else { return }
+        if editing {
+            // Apply the custom shutter speed and ISO together once the gesture ends.
+            editingExposureBias = model.exposureBias
+        } else if let value = editingExposureBias {
+            editingExposureBias = nil
+            model.updateExposure(value)
+        }
     }
 
     private var cameraMenu: some View {

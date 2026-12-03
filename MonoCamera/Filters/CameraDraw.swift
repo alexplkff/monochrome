@@ -11,6 +11,23 @@ struct DrawExposureLimits: Equatable, Sendable {
     let minISO: Float
     let maxISO: Float
 
+    func biasRange(for exposure: DrawExposure, within range: ClosedRange<Float>) -> ClosedRange<Float> {
+        guard (minSeconds...maxSeconds).contains(exposure.seconds),
+              (minISO...maxISO).contains(exposure.iso) else { return 0...0 }
+        let minimum = log2(minSeconds / exposure.seconds) + log2(Double(minISO) / Double(exposure.iso))
+        let maximum = log2(maxSeconds / exposure.seconds) + log2(Double(maxISO) / Double(exposure.iso))
+        return max(range.lowerBound, Float(minimum))...min(range.upperBound, Float(maximum))
+    }
+
+    func adjusting(_ exposure: DrawExposure, by bias: Float) -> DrawExposure {
+        guard bias != 0 else { return exposure }
+        // Keep the drawn shutter speed whenever the ISO range can provide the requested EV.
+        let targetISO = Double(exposure.iso) * exp2(Double(bias))
+        let iso = min(Double(maxISO), max(Double(minISO), targetISO))
+        let seconds = min(maxSeconds, max(minSeconds, exposure.seconds * (targetISO / iso)))
+        return DrawExposure(seconds: seconds, iso: Float(iso))
+    }
+
     fileprivate func draw() -> DrawExposure? {
         guard minSeconds.isFinite, maxSeconds.isFinite, minSeconds > 0, minSeconds <= maxSeconds,
               minISO.isFinite, maxISO.isFinite, minISO > 0, minISO <= maxISO else { return nil }
@@ -73,6 +90,7 @@ struct CameraDraw: Codable, Equatable, Sendable {
 struct CameraDrawRound: Codable, Equatable, Sendable {
     let draw: CameraDraw
     let lens: CameraLens
+    private(set) var exposureBias: Float?
     private(set) var hasCaptured = false
 
     init(draw: CameraDraw, lens: CameraLens = .wide) {
@@ -82,5 +100,14 @@ struct CameraDrawRound: Codable, Equatable, Sendable {
 
     mutating func recordCapture() {
         hasCaptured = true
+    }
+
+    mutating func setExposureBias(_ value: Float, within range: ClosedRange<Float>) {
+        exposureBias = min(range.upperBound, max(range.lowerBound, value))
+    }
+
+    func adjustedDraw(using limits: DrawExposureLimits?) -> CameraDraw {
+        guard let exposure = draw.exposure, let exposureBias, let limits else { return draw }
+        return CameraDraw(parameters: draw.parameters, exposure: limits.adjusting(exposure, by: exposureBias))
     }
 }

@@ -18,8 +18,8 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var isSaveQueueFull = false
     @Published private(set) var cameraReady = false
     @Published private(set) var flashSupported = false
-    @Published private(set) var exposureBias: Float = 0
-    @Published private(set) var exposureRange = CameraController.preferredExposureRange
+    @Published private var autoExposureBias: Float = 0
+    @Published private var autoExposureRange = CameraController.preferredExposureRange
     @Published private(set) var availableLenses: [CameraLensOption] = [.wide]
     @Published private(set) var selectedLens: CameraLens = .wide
     @Published private(set) var isSwitchingLens = false
@@ -43,7 +43,8 @@ final class CameraViewModel: ObservableObject {
         }
     }
     @Published private var needsDrawExposureRestore = false
-    private var drawExposureLimits: DrawExposureLimits?
+    @Published private var drawExposureLimits: DrawExposureLimits?
+    @Published private var pendingDrawExposureBias: Float?
     private var drawRequest = 0
 
     private(set) var draft: FilterParameters {
@@ -51,12 +52,27 @@ final class CameraViewModel: ObservableObject {
         set { toneDraft.active = newValue }
     }
 
-    var drawSummary: String? { drawRound?.draw.summary }
-    var canResumeDraw: Bool { unfinishedDraw != nil && (drawRound == nil || needsDrawExposureRestore) }
-    var drawAwaitingShot: Bool { drawRound?.hasCaptured == false && !needsDrawExposureRestore }
+    var drawSummary: String? { drawRound?.adjustedDraw(using: drawExposureLimits).summary }
+    var canResumeDraw: Bool {
+        guard drawRound == nil, let unfinishedDraw else { return false }
+        return availableLenses.contains { $0.lens == unfinishedDraw.lens }
+    }
     var canRollDraw: Bool {
         drawEnabled && cameraReady && !isApplyingDraw && !isCapturing && !isSwitchingLens
-            && !isPreparingExposure && !isSaveQueueFull && !drawAwaitingShot
+            && !isPreparingExposure
+    }
+    var isDrawExposureManual: Bool { drawRound?.draw.exposure != nil }
+    var exposureBias: Float {
+        guard isDrawExposureManual else { return autoExposureBias }
+        return pendingDrawExposureBias ?? drawRound?.exposureBias ?? 0
+    }
+    var exposureRange: ClosedRange<Float> {
+        guard let exposure = drawRound?.draw.exposure else { return autoExposureRange }
+        return drawExposureLimits?.biasRange(for: exposure, within: CameraController.preferredExposureRange) ?? 0...0
+    }
+    var canAdjustExposure: Bool {
+        cameraReady && !isSwitchingLens && !isApplyingDraw && !needsDrawExposureRestore
+            && (drawRound == nil || !isCapturing) && exposureRange.lowerBound < exposureRange.upperBound
     }
     private var usesDoubleExposure: Bool { exposureEnabled && drawRound == nil }
 
@@ -146,14 +162,15 @@ final class CameraViewModel: ObservableObject {
         }
         self.controller?.onExposureRange = { [weak self] range in
             guard let self else { return }
-            self.exposureRange = range
-            self.exposureBias = min(range.upperBound, max(range.lowerBound, self.exposureBias))
+            self.autoExposureRange = range
+            self.autoExposureBias = min(range.upperBound, max(range.lowerBound, self.autoExposureBias))
         }
         self.controller?.onCameraControlExposureChange = { [weak self] value in
             guard let self, self.cameraControlAvailable, self.cameraReady, !self.isSwitchingLens,
                   !self.editorVisible, !self.exposureControlsVisible, !self.showsError,
-                  value != self.exposureBias else { return }
-            self.applyExposure(value, synchronizesCameraControl: false)
+                  self.drawRound == nil, !self.isApplyingDraw,
+                  value != self.autoExposureBias else { return }
+            self.applyAutoExposure(value, synchronizesCameraControl: false)
         }
         self.controller?.onLensesAvailable = { [weak self] lenses, selected in
             Task { @MainActor in
@@ -322,12 +339,13 @@ final class CameraViewModel: ObservableObject {
             delayedShutterTask?.cancel()
             needsDrawExposureRestore = needsDrawExposureRestore || isApplyingDraw || drawRound?.draw.exposure != nil
             drawRequest += 1
+            pendingDrawExposureBias = nil
             isApplyingDraw = false
         } else if needsDrawExposureRestore || isApplyingDraw || drawRound?.draw.exposure != nil {
             // A session interruption can land between the hardware change and its callback.
-            applyDrawExposure(drawRound?.draw.exposure) {}
+            applyDrawExposure(drawRound?.adjustedDraw(using: drawExposureLimits).exposure) {}
         } else {
-            controller?.setExposureBias(exposureBias)
+            controller?.setExposureBias(autoExposureBias)
         }
     }
 
@@ -351,8 +369,8 @@ final class CameraViewModel: ObservableObject {
 
     func rollDraw() {
         guard canRollDraw else { return }
-        let round: CameraDrawRound
-        if let unfinishedDraw, availableLenses.contains(where: { $0.lens == unfinishedDraw.lens }) {
+        var round: CameraDrawRound
+        if canResumeDraw, let unfinishedDraw {
             guard selectedLens == unfinishedDraw.lens else {
                 errorMessage = "Чтобы продолжить жребий, выберите объектив «\(unfinishedDraw.lens.name)»."
                 showsError = true
@@ -364,16 +382,25 @@ final class CameraViewModel: ObservableObject {
                                          supportsGrain: renderer?.engine.supportsGrain == true)
             round = CameraDrawRound(draw: draw, lens: selectedLens)
         }
+        if let exposure = round.draw.exposure, let limits = drawExposureLimits {
+            let range = limits.biasRange(for: exposure, within: CameraController.preferredExposureRange)
+            round.setExposureBias(round.exposureBias ?? drawRound?.exposureBias ?? 0, within: range)
+        }
+        let exposure = round.adjustedDraw(using: drawExposureLimits).exposure
         let beginRound = {
-            self.drawRound = round
-            self.unfinishedDraw = round
+            self.storeDrawRound(round)
             self.publishPreview()
         }
-        if round.draw.exposure != nil || drawRound?.draw.exposure != nil || needsDrawExposureRestore {
-            applyDrawExposure(round.draw.exposure, onSuccess: beginRound)
+        if exposure != nil || isDrawExposureManual || needsDrawExposureRestore {
+            applyDrawExposure(exposure, onSuccess: beginRound)
         } else {
             beginRound()
         }
+    }
+
+    private func storeDrawRound(_ round: CameraDrawRound) {
+        drawRound = round
+        unfinishedDraw = round.hasCaptured ? nil : round
     }
 
     private func applyDrawExposure(_ exposure: DrawExposure?, onSuccess: @escaping () -> Void) {
@@ -383,12 +410,13 @@ final class CameraViewModel: ObservableObject {
         isApplyingDraw = true
         controller.applyDrawExposure(exposure) { [weak self] result in
             guard let self, self.drawRequest == request else { return }
+            self.pendingDrawExposureBias = nil
             self.isApplyingDraw = false
             switch result {
             case .success:
                 self.needsDrawExposureRestore = false
                 onSuccess()
-                if exposure == nil { controller.setExposureBias(self.exposureBias) }
+                if exposure == nil { controller.setExposureBias(self.autoExposureBias) }
             case .failure(let error):
                 self.needsDrawExposureRestore = true
                 self.show(error)
@@ -559,19 +587,28 @@ final class CameraViewModel: ObservableObject {
     }
 
     func updateExposure(_ value: Float) {
-        applyExposure(value, synchronizesCameraControl: true)
+        guard canAdjustExposure, value.isFinite else { return }
+        guard var round = drawRound, round.draw.exposure != nil else {
+            applyAutoExposure(value, synchronizesCameraControl: true)
+            return
+        }
+        round.setExposureBias(value, within: exposureRange)
+        guard round.exposureBias != exposureBias else { return }
+        pendingDrawExposureBias = round.exposureBias
+        applyDrawExposure(round.adjustedDraw(using: drawExposureLimits).exposure) {
+            self.storeDrawRound(round)
+        }
     }
 
-    private func applyExposure(_ value: Float, synchronizesCameraControl: Bool) {
-        guard drawRound == nil, !isApplyingDraw else { return }
-        exposureBias = min(exposureRange.upperBound, max(exposureRange.lowerBound, value))
-        controller?.setExposureBias(exposureBias, synchronizesCameraControl: synchronizesCameraControl)
+    private func applyAutoExposure(_ value: Float, synchronizesCameraControl: Bool) {
+        autoExposureBias = min(autoExposureRange.upperBound, max(autoExposureRange.lowerBound, value))
+        controller?.setExposureBias(autoExposureBias, synchronizesCameraControl: synchronizesCameraControl)
     }
 
     func setCameraControlAvailability(_ available: Bool) {
         guard cameraControlAvailable != available else { return }
         cameraControlAvailable = available
-        controller?.setCameraControlAvailability(available, exposureBias: exposureBias)
+        controller?.setCameraControlAvailability(available, exposureBias: autoExposureBias)
     }
 
     func selectLens(_ lens: CameraLens) {
@@ -579,7 +616,7 @@ final class CameraViewModel: ObservableObject {
               availableLenses.contains(where: { $0.lens == lens }),
               let controller else { return }
         isSwitchingLens = true
-        controller.switchLens(to: lens, exposureBias: exposureBias) { [weak self] error in
+        controller.switchLens(to: lens, exposureBias: autoExposureBias) { [weak self] error in
             guard let self else { return }
             self.isSwitchingLens = false
             if let error {

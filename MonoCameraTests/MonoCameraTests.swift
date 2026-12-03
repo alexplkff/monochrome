@@ -316,12 +316,31 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         let pending = CameraDrawRound(draw: draw, lens: .telephoto)
         var round = try JSONDecoder().decode(CameraDrawRound.self, from: JSONEncoder().encode(pending))
         XCTAssertEqual(round, pending)
+        XCTAssertNil(round.exposureBias)
         XCTAssertEqual(draw.summary, "1/8 с · ISO 200 · Контраст +23 · Зерно LFRD ISO 1600 · 40%")
         XCTAssertFalse(round.hasCaptured)
         round.recordCapture()
         XCTAssertTrue(round.hasCaptured)
         XCTAssertEqual(round.draw, draw)
         XCTAssertFalse(CameraDrawRound(draw: draw).hasCaptured)
+    }
+
+    func testCameraDrawExposureBiasUsesISOFirstAndThenShutterWithinHardwareLimits() throws {
+        let limits = DrawExposureLimits(minSeconds: 1/100, maxSeconds: 1/10, minISO: 100, maxISO: 400)
+        let exposure = DrawExposure(seconds: 1/50, iso: 200)
+        let draw = CameraDraw(parameters: .initialAA, exposure: exposure)
+        let range = limits.biasRange(for: exposure, within: -3...3)
+        XCTAssertEqual(range, -2...3)
+        XCTAssertEqual(limits.adjusting(exposure, by: 0), exposure)
+        XCTAssertEqual(limits.adjusting(exposure, by: 1), DrawExposure(seconds: 1/50, iso: 400))
+        XCTAssertEqual(limits.adjusting(exposure, by: 2), DrawExposure(seconds: 1/25, iso: 400))
+
+        var round = CameraDrawRound(draw: draw)
+        round.setExposureBias(-3, within: range)
+        let restored = try JSONDecoder().decode(CameraDrawRound.self, from: JSONEncoder().encode(round))
+        XCTAssertEqual(restored.exposureBias, -2)
+        XCTAssertEqual(restored.adjustedDraw(using: limits).exposure, DrawExposure(seconds: 1/100, iso: 100))
+        XCTAssertEqual(restored.draw, draw)
     }
 
     func testLensZoomFactorsUseTheMainCameraAsOneTimes() {

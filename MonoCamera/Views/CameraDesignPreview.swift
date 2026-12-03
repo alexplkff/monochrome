@@ -31,7 +31,7 @@ final class CameraDesignModel: CameraScreenModel {
     @Published var editorVisible = false
     @Published var errorMessage = ""
     @Published var showsError = false
-    @Published private(set) var exposureBias: Float = 0
+    @Published private var autoExposureBias: Float = 0
     @Published private(set) var selectedLens: CameraLens = .wide
     @Published private(set) var exposureEnabled = false
     @Published private(set) var exposureSettings = DoubleExposureSettings()
@@ -40,11 +40,14 @@ final class CameraDesignModel: CameraScreenModel {
     @Published private(set) var focusPoint: CGPoint?
     @Published private(set) var focusLocked = false
     @Published private(set) var drawEnabled = false
-    @Published private(set) var drawSummary: String?
-    @Published private(set) var drawAwaitingShot = false
-    private var unfinishedDrawSummary: String?
-    var canResumeDraw: Bool { drawSummary == nil && unfinishedDrawSummary != nil }
-    var canRollDraw: Bool { drawEnabled && !drawAwaitingShot }
+    @Published private var drawRound: CameraDrawRound?
+    private var unfinishedDraw: CameraDrawRound?
+    private let drawExposureLimits = DrawExposureLimits(minSeconds: 1 / 8000, maxSeconds: 1,
+                                                        minISO: 50, maxISO: 1600)
+    var drawSummary: String? { drawRound?.adjustedDraw(using: drawExposureLimits).summary }
+    var canResumeDraw: Bool { drawRound == nil && unfinishedDraw != nil }
+    var canRollDraw: Bool { drawEnabled }
+    var isDrawExposureManual: Bool { drawRound?.draw.exposure != nil }
     let isApplyingDraw = false
 
     let isCapturing = false
@@ -53,7 +56,13 @@ final class CameraDesignModel: CameraScreenModel {
     let isSaveQueueFull = false
     let cameraReady = true
     let flashSupported = true
-    let exposureRange = CameraController.preferredExposureRange
+    var exposureBias: Float { isDrawExposureManual ? drawRound?.exposureBias ?? 0 : autoExposureBias }
+    var exposureRange: ClosedRange<Float> {
+        let preferred = CameraController.preferredExposureRange
+        guard let exposure = drawRound?.draw.exposure else { return preferred }
+        return drawExposureLimits.biasRange(for: exposure, within: preferred)
+    }
+    var canAdjustExposure: Bool { exposureRange.lowerBound < exposureRange.upperBound }
     let availableLenses: [CameraLensOption] = [
         CameraLensOption(lens: .ultraWide, zoomFactor: 0.5),
         .wide,
@@ -157,7 +166,15 @@ final class CameraDesignModel: CameraScreenModel {
         draft.setLevels(levels, for: channel)
     }
 
-    func updateExposure(_ value: Float) { exposureBias = value }
+    func updateExposure(_ value: Float) {
+        if isDrawExposureManual {
+            let range = exposureRange
+            drawRound?.setExposureBias(value, within: range)
+            if drawRound?.hasCaptured == false { unfinishedDraw = drawRound }
+        } else {
+            autoExposureBias = value
+        }
+    }
     func selectLens(_ lens: CameraLens) { selectedLens = lens }
     func reset() {
         let preset = presets.first(where: { $0.number == selectedNumber })
@@ -186,24 +203,27 @@ final class CameraDesignModel: CameraScreenModel {
     }
     func setDrawEnabled(_ enabled: Bool) {
         drawEnabled = enabled
-        if !enabled {
-            drawSummary = nil
-            drawAwaitingShot = false
-        }
+        if !enabled { drawRound = nil }
     }
 
     func rollDraw() {
         guard canRollDraw else { return }
-        let limits = DrawExposureLimits(minSeconds: 1 / 8000, maxSeconds: 1, minISO: 50, maxISO: 1600)
-        drawSummary = unfinishedDrawSummary ?? CameraDraw.random(base: draft, limits: limits, supportsGrain: true).summary
-        unfinishedDrawSummary = drawSummary
-        drawAwaitingShot = true
+        if canResumeDraw {
+            drawRound = unfinishedDraw
+            return
+        }
+        let previousBias = drawRound?.exposureBias ?? 0
+        let draw = CameraDraw.random(base: draft, limits: drawExposureLimits, supportsGrain: true)
+        drawRound = CameraDrawRound(draw: draw, lens: selectedLens)
+        let range = exposureRange
+        drawRound?.setExposureBias(previousBias, within: range)
+        unfinishedDraw = drawRound
     }
 
     func shutter() {
-        if drawSummary != nil {
-            drawAwaitingShot = false
-            unfinishedDrawSummary = nil
+        if drawRound != nil {
+            drawRound?.recordCapture()
+            unfinishedDraw = nil
         } else if exposureEnabled {
             hasExposureFirst.toggle()
         }
