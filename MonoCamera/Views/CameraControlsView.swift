@@ -3,15 +3,26 @@ import SwiftUI
 import PhotosUI
 
 struct CameraControlsView<Model: CameraScreenModel>: View {
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var model: Model
     @Binding var exposurePhoto: PhotosPickerItem?
     let isLoadingPhoto: Bool
+    var onCameraControlAvailabilityChange: ((Bool) -> Void)? = nil
     @State private var profileToRename: FilterPreset?
     @State private var showsPrivacyPolicy = false
     @State private var showsPhotoPicker = false
     @State private var showsLUTLibrary = false
 
     private var usingDrawSettings: Bool { model.drawSummary != nil || model.isApplyingDraw }
+    private var isMainCameraVisible: Bool {
+        !isLoadingPhoto && !showsPhotoPicker && !model.editorVisible && !model.exposureControlsVisible
+            && !model.showsError && !showsPrivacyPolicy && !showsLUTLibrary && profileToRename == nil
+    }
+    private var cameraControlAvailable: Bool {
+        scenePhase == .active && isMainCameraVisible && !usingDrawSettings
+            && model.cameraReady && !model.isSwitchingLens
+            && model.exposureRange.lowerBound < model.exposureRange.upperBound
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -62,10 +73,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                 .opacity(model.canShutter && !isLoadingPhoto ? 1 : CameraUIStyle.Camera.disabledShutterOpacity)
                 .accessibilityLabel("Снять фото")
                 .background {
-                    VolumeButtonShutter(isEnabled: model.canShutter && !isLoadingPhoto && !showsPhotoPicker
-                                        && !model.editorVisible && !model.exposureControlsVisible
-                                        && !model.showsError && !showsPrivacyPolicy && !showsLUTLibrary
-                                        && profileToRename == nil,
+                    VolumeButtonShutter(isEnabled: model.canShutter && isMainCameraVisible,
                                         shutter: model.shutter)
                 }
                 Spacer()
@@ -87,6 +95,10 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         .sheet(isPresented: $showsLUTLibrary) {
             LUTLibraryView(model: model)
         }
+        .onChange(of: cameraControlAvailable, initial: true) { _, available in
+            onCameraControlAvailabilityChange?(available)
+        }
+        .onDisappear { onCameraControlAvailabilityChange?(false) }
     }
 
     private var captureModeControl: some View {

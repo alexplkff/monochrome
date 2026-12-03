@@ -5,6 +5,7 @@ import PhotosUI
 // Экран и его компоненты получают состояние и действия от модели.
 struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>: View {
     @ObservedObject var model: Model
+    var onCameraControlAvailabilityChange: ((Bool) -> Void)? = nil
     @ViewBuilder let viewfinder: () -> Viewfinder
     @ViewBuilder let liveFrame: () -> LiveFrame
     @State private var levelChannel: LevelChannel = .master
@@ -20,7 +21,8 @@ struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>
                     .frame(width: geometry.size.width, height: geometry.size.width * CameraUIStyle.Camera.viewfinderHeightRatio)
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
-                    CameraControlsView(model: model, exposurePhoto: $exposurePhoto, isLoadingPhoto: isLoadingPhoto)
+                    CameraControlsView(model: model, exposurePhoto: $exposurePhoto, isLoadingPhoto: isLoadingPhoto,
+                                       onCameraControlAvailabilityChange: onCameraControlAvailabilityChange)
                 }
                 .frame(width: geometry.size.width, height: geometry.size.height)
             }
@@ -66,7 +68,7 @@ struct CameraView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        CameraScreen(model: model) {
+        CameraScreen(model: model, onCameraControlAvailabilityChange: model.setCameraControlAvailability) {
             if let renderer = model.renderer {
                 GeometryReader { geometry in
                     CameraPreviewView(renderer: renderer)

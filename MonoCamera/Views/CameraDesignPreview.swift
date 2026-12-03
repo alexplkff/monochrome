@@ -53,7 +53,7 @@ final class CameraDesignModel: CameraScreenModel {
     let isSaveQueueFull = false
     let cameraReady = true
     let flashSupported = true
-    let exposureRange: ClosedRange<Float> = -2...2
+    let exposureRange = CameraController.preferredExposureRange
     let availableLenses: [CameraLensOption] = [
         CameraLensOption(lens: .ultraWide, zoomFactor: 0.5),
         .wide,

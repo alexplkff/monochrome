@@ -21,6 +21,8 @@ private extension CameraLens {
 }
 
 final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+    static let preferredExposureRange: ClosedRange<Float> = -3...3
+
     let session = AVCaptureSession()
     private let photoOutput = AVCapturePhotoOutput()
     private let sessionQueue = DispatchQueue(label: "monocamera.session", qos: .userInitiated)
@@ -40,7 +42,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var pendingExposureRelock: DispatchWorkItem?
     private var observers: [NSObjectProtocol] = []
     var onStateChange: ((Bool) -> Void)?
-    var onExposureRange: ((ClosedRange<Float>) -> Void)?
+    var onExposureRange: (@MainActor (ClosedRange<Float>) -> Void)?
+    var onCameraControlExposureChange: (@MainActor (Float) -> Void)?
     var onDrawExposureLimits: (@MainActor (DrawExposureLimits?) -> Void)?
     var onLensesAvailable: (([CameraLensOption], CameraLens) -> Void)?
     var onFlashSupportChange: (@MainActor (Bool) -> Void)?
@@ -151,11 +154,16 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     @MainActor
-    func setExposureBias(_ bias: Float) {
+    func setExposureBias(_ bias: Float, synchronizesCameraControl: Bool = true) {
         pendingExposureUpdate?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.usesDrawExposure, let device = self.captureDevice else { return }
-            let value = min(device.maxExposureTargetBias, max(device.minExposureTargetBias, bias))
+            let range = self.exposureRange(for: device)
+            let value = min(range.upperBound, max(range.lowerBound, bias))
+            if #available(iOS 18.0, *), synchronizesCameraControl,
+               let slider = self.cameraControlSlider, slider.value != value {
+                slider.value = value
+            }
             do {
                 try device.lockForConfiguration()
                 device.setExposureTargetBias(value, completionHandler: nil)
@@ -185,8 +193,46 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             }
         }
         pendingExposureUpdate = work
-        // Coalesce slider changes so the capture session does not queue every intermediate value.
-        sessionQueue.asyncAfter(deadline: .now() + .milliseconds(24), execute: work)
+        if synchronizesCameraControl {
+            // Coalesce changes from the screen slider. Camera Control already delivers changes at its own rate.
+            sessionQueue.asyncAfter(deadline: .now() + .milliseconds(24), execute: work)
+        } else {
+            sessionQueue.async(execute: work)
+        }
+    }
+
+    func setCameraControlAvailability(_ available: Bool, exposureBias: Float) {
+        guard #available(iOS 18.0, *) else { return }
+        sessionQueue.async {
+            if available, self.session.supportsControls, let device = self.captureDevice {
+                self.installCameraControlSlider(in: self.exposureRange(for: device), bias: exposureBias)
+            } else if let slider = self.cameraControlSlider {
+                self.session.removeControl(slider)
+            }
+        }
+    }
+
+    @available(iOS 18.0, *)
+    private var cameraControlSlider: AVCaptureSlider? {
+        session.controls.first as? AVCaptureSlider
+    }
+
+    @available(iOS 18.0, *)
+    private func installCameraControlSlider(in range: ClosedRange<Float>, bias: Float) {
+        if let slider = cameraControlSlider { session.removeControl(slider) }
+        guard range.lowerBound < range.upperBound else { return }
+
+        let slider = AVCaptureSlider("EV", symbolName: "plusminus.circle", in: range)
+        slider.localizedValueFormat = "%@ EV"
+        if range.contains(0) { slider.prominentValues = [0] }
+        slider.setActionQueue(sessionQueue) { [weak self, weak slider] value in
+            guard let self, let slider, self.cameraControlSlider === slider, slider.value == value else { return }
+            DispatchQueue.main.async { self.onCameraControlExposureChange?(value) }
+        }
+        slider.value = min(range.upperBound, max(range.lowerBound, bias))
+        guard session.canAddControl(slider) else { return }
+        if session.controlsDelegate == nil { session.setControlsDelegate(self, queue: sessionQueue) }
+        session.addControl(slider)
     }
 
     private func resumeAfterInterruption() {
@@ -397,6 +443,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 self.pendingExposureRelock = nil
                 self.captureInput = newInput
                 self.captureDevice = device
+                if #available(iOS 18.0, *), self.cameraControlSlider != nil {
+                    self.installCameraControlSlider(in: range, bias: exposureBias)
+                }
                 self.applyPortraitPreviewRotation()
                 self.renderer.clear()
                 self.publishFlashSupport()
@@ -466,11 +515,15 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         applyPortraitPreviewRotation()
     }
 
+    private func exposureRange(for device: AVCaptureDevice) -> ClosedRange<Float> {
+        let lower = max(Self.preferredExposureRange.lowerBound, device.minExposureTargetBias)
+        let upper = min(Self.preferredExposureRange.upperBound, device.maxExposureTargetBias)
+        return lower <= upper ? lower...upper : 0...0
+    }
+
     private func configureCameraControls(for device: AVCaptureDevice, exposureBias: Float,
                                          point: CGPoint?, lock: Bool) throws -> ClosedRange<Float> {
-        let lower = max(-2, device.minExposureTargetBias)
-        let upper = min(2, device.maxExposureTargetBias)
-        let range: ClosedRange<Float> = lower <= upper ? lower...upper : 0...0
+        let range = exposureRange(for: device)
         guard !lock || (point != nil && device.isFocusPointOfInterestSupported &&
                         device.isExposurePointOfInterestSupported &&
                         device.isFocusModeSupported(.autoFocus) &&
@@ -545,6 +598,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             return channel.map { sqrtf($0 / peak) }
         }
     }
+}
+
+@available(iOS 18.0, *)
+extension CameraController: AVCaptureSessionControlsDelegate {
+    func sessionControlsDidBecomeActive(_ session: AVCaptureSession) {}
+    func sessionControlsWillEnterFullscreenAppearance(_ session: AVCaptureSession) {}
+    func sessionControlsWillExitFullscreenAppearance(_ session: AVCaptureSession) {}
+    func sessionControlsDidBecomeInactive(_ session: AVCaptureSession) {}
 }
 
 private final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {

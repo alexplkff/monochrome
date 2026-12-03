@@ -19,7 +19,7 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var cameraReady = false
     @Published private(set) var flashSupported = false
     @Published private(set) var exposureBias: Float = 0
-    @Published private(set) var exposureRange: ClosedRange<Float> = -2...2
+    @Published private(set) var exposureRange = CameraController.preferredExposureRange
     @Published private(set) var availableLenses: [CameraLensOption] = [.wide]
     @Published private(set) var selectedLens: CameraLens = .wide
     @Published private(set) var isSwitchingLens = false
@@ -73,6 +73,7 @@ final class CameraViewModel: ObservableObject {
     private var saveBackgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var starting = false
     private var focusRequest = 0
+    private var cameraControlAvailable = false
     private var photoRotationAngle: CGFloat = 90
     @Published private var delayedShutterTask: Task<Void, Never>?
 
@@ -144,11 +145,15 @@ final class CameraViewModel: ObservableObject {
             self?.drawExposureLimits = limits
         }
         self.controller?.onExposureRange = { [weak self] range in
-            Task { @MainActor in
-                guard let self else { return }
-                self.exposureRange = range
-                self.exposureBias = min(range.upperBound, max(range.lowerBound, self.exposureBias))
-            }
+            guard let self else { return }
+            self.exposureRange = range
+            self.exposureBias = min(range.upperBound, max(range.lowerBound, self.exposureBias))
+        }
+        self.controller?.onCameraControlExposureChange = { [weak self] value in
+            guard let self, self.cameraControlAvailable, self.cameraReady, !self.isSwitchingLens,
+                  !self.editorVisible, !self.exposureControlsVisible, !self.showsError,
+                  value != self.exposureBias else { return }
+            self.applyExposure(value, synchronizesCameraControl: false)
         }
         self.controller?.onLensesAvailable = { [weak self] lenses, selected in
             Task { @MainActor in
@@ -554,9 +559,19 @@ final class CameraViewModel: ObservableObject {
     }
 
     func updateExposure(_ value: Float) {
+        applyExposure(value, synchronizesCameraControl: true)
+    }
+
+    private func applyExposure(_ value: Float, synchronizesCameraControl: Bool) {
         guard drawRound == nil, !isApplyingDraw else { return }
         exposureBias = min(exposureRange.upperBound, max(exposureRange.lowerBound, value))
-        controller?.setExposureBias(exposureBias)
+        controller?.setExposureBias(exposureBias, synchronizesCameraControl: synchronizesCameraControl)
+    }
+
+    func setCameraControlAvailability(_ available: Bool) {
+        guard cameraControlAvailable != available else { return }
+        cameraControlAvailable = available
+        controller?.setCameraControlAvailability(available, exposureBias: exposureBias)
     }
 
     func selectLens(_ lens: CameraLens) {
