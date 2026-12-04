@@ -1,5 +1,14 @@
 import SwiftUI
 
+@MainActor
+final class CameraHistogram: ObservableObject {
+    @Published var bins: [[Float]]
+
+    init(bins: [[Float]] = Array(repeating: Array(repeating: 0, count: 64), count: 4)) {
+        self.bins = bins
+    }
+}
+
 // Только состояние и действия, используемые интерфейсом. Представления не создают сервисы камеры.
 @MainActor
 protocol CameraScreenModel: ObservableObject {
@@ -24,7 +33,7 @@ protocol CameraScreenModel: ObservableObject {
     var availableLenses: [CameraLensOption] { get }
     var selectedLens: CameraLensSelection { get }
     var isSwitchingLens: Bool { get }
-    var histogram: [[Float]] { get }
+    var histogram: CameraHistogram { get }
     var exposureEnabled: Bool { get }
     var exposureSettings: DoubleExposureSettings { get }
     var hasExposureFirst: Bool { get }

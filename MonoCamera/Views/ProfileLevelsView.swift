@@ -7,7 +7,7 @@ enum ProfileLevelsDisplay: Hashable {
 
 struct ProfileLevelsView<LiveFrame: View>: View {
     let parameters: FilterParameters
-    let histogram: [[Float]]
+    @ObservedObject var histogram: CameraHistogram
     @Binding var levelChannel: LevelChannel
     @Binding var display: ProfileLevelsDisplay
     let onUpdate: (LevelChannel, Int, Float) -> Void
@@ -101,7 +101,7 @@ struct ProfileLevelsView<LiveFrame: View>: View {
                     path.move(to: CGPoint(x: 0, y: y)); path.addLine(to: CGPoint(x: size.width, y: y))
                 }, with: .color(CameraUIStyle.Palette.graphGrid), lineWidth: CameraUIStyle.Levels.graphStroke)
             }
-            let bins = histogram[levelChannel.rawValue]
+            let bins = histogram.bins[levelChannel.rawValue]
             var histogram = Path()
             histogram.move(to: CGPoint(x: 0, y: size.height))
             for (index, value) in bins.enumerated() {

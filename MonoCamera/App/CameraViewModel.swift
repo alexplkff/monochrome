@@ -23,7 +23,7 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var availableLenses: [CameraLensOption] = [.wide]
     @Published private(set) var selectedLens: CameraLensSelection = .wide
     @Published private(set) var isSwitchingLens = false
-    @Published private(set) var histogram = Array(repeating: Array(repeating: Float(0), count: 64), count: 4)
+    let histogram = CameraHistogram()
     @Published private var uncroppedFocusPoint: CGPoint?
     private var focusFrameSize: CGSize?
     @Published private(set) var focusLocked = false
@@ -178,7 +178,7 @@ final class CameraViewModel: ObservableObject {
             self?.selectedLens = selected
         }
         self.controller?.onHistogram = { [weak self] bins in
-            self?.histogram = bins
+            self?.histogram.bins = bins
         }
         Task { await restoreExposure() }
     }

@@ -74,13 +74,13 @@ final class CameraDesignModel: CameraScreenModel {
     let exposureFailures: [ExposureRecord] = []
     let isPreparingExposure = false
     let canShutter = true
-    let histogram: [[Float]] = (0..<4).map { channel in
+    let histogram = CameraHistogram(bins: (0..<4).map { channel in
         (0..<64).map { bin in
             let x = (Float(bin) - 20 - Float(channel) * 3) / 12
             let y = (Float(bin) - 46) / 8
             return 0.78 * exp(-x * x) + 0.36 * exp(-y * y)
         }
-    }
+    })
     var samplePhotoAction: (() -> Void)? { { self.hasExposureFirst = true } }
 
     init(scene: CameraPreviewScene = .camera) {
