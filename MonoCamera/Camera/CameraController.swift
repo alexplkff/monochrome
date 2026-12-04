@@ -37,7 +37,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var configured = false
     private var wantsRunning = false
     private var captures: [Int64: PhotoDelegate] = [:]
-    private var histogramFrames = 0
+    // Accessed on videoQueue. Nil means the profile editor is closed.
+    private var histogramFrameIndex: Int?
     private var exposureLocked = false
     private var usesDrawExposure = false
     private var pendingDraw: (id: UUID, completion: (Result<Void, Error>) -> Void)?
@@ -671,16 +672,19 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
     }
 
+    func setHistogramEnabled(_ enabled: Bool) {
+        videoQueue.async { self.histogramFrameIndex = enabled ? 0 : nil }
+    }
+
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         renderer.submit(pixelBuffer)
-        histogramFrames += 1
-        if histogramFrames >= 15 {
-            histogramFrames = 0
-            let histogram = Self.histogram(of: pixelBuffer)
-            DispatchQueue.main.async { self.onHistogram?(histogram) }
-        }
+        guard let frameIndex = histogramFrameIndex else { return }
+        histogramFrameIndex = (frameIndex + 1) % 15
+        guard frameIndex == 0 else { return }
+        let histogram = Self.histogram(of: pixelBuffer)
+        DispatchQueue.main.async { self.onHistogram?(histogram) }
     }
 
     private static func histogram(of buffer: CVPixelBuffer) -> [[Float]] {

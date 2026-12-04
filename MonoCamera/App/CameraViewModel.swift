@@ -10,7 +10,11 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var selectedNumber: Int
     @Published private var toneDraft: ProfileToneDraft
     @Published var shootingSettings: ProfileShootingSettings
-    @Published var editorVisible = false
+    @Published var editorVisible = false {
+        didSet {
+            if editorVisible != oldValue { controller?.setHistogramEnabled(editorVisible) }
+        }
+    }
     @Published var errorMessage = ""
     @Published var showsError = false
     @Published private(set) var isCapturing = false
@@ -178,7 +182,8 @@ final class CameraViewModel: ObservableObject {
             self?.selectedLens = selected
         }
         self.controller?.onHistogram = { [weak self] bins in
-            self?.histogram.bins = bins
+            guard let self, self.editorVisible else { return }
+            self.histogram.bins = bins
         }
         Task { await restoreExposure() }
     }
