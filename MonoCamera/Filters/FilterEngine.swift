@@ -167,14 +167,15 @@ final class FilterEngine: @unchecked Sendable {
         if !parameters.usesColorLUT && parameters.grain.safeStrength > 0 && !supportsGrain {
             throw CameraError.photoProcessingFailed
         }
-        guard let image = CIImage(data: data, options: [.applyOrientationProperty: true]) else {
+        let mixesExposures = firstExposure != nil && exposureSettings != nil
+        guard let image = CIImage(data: data, options: [.applyOrientationProperty: !mixesExposures]) else {
             throw CameraError.invalidPhoto
         }
         // An enabled effect must never silently disappear from a saved photograph.
         let source: CIImage
         if let firstExposure, let exposureSettings {
-            let first = try DoubleExposureCompositor.exportFirst(firstExposure, canvas: image.extent)
-            source = DoubleExposureCompositor.compose(first: first, second: image, settings: exposureSettings)
+            source = try DoubleExposureCompositor.composeForExport(first: firstExposure, second: image,
+                                                                   settings: exposureSettings)
         } else { source = image }
         let filtered = try applyExternalLUT(to: source, adjustment: parameters.lut)
         let toned = applyProfileTone(to: filtered, parameters: parameters)

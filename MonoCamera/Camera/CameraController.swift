@@ -31,6 +31,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var captureDevice: AVCaptureDevice?
     private var captureInput: AVCaptureDeviceInput?
     private var devicesByLens: [CameraLens: AVCaptureDevice] = [:]
+    private var physicalLensOptions: [CameraLensOption] = []
+    private var nativeZoomFactorsByLens: [CameraLens: [Double]] = [:]
+    private var selectedLens: CameraLensSelection = .wide
     private var configured = false
     private var wantsRunning = false
     private var captures: [Int64: PhotoDelegate] = [:]
@@ -45,7 +48,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     var onExposureRange: (@MainActor (ClosedRange<Float>) -> Void)?
     var onCameraControlExposureChange: (@MainActor (Float) -> Void)?
     var onDrawExposureLimits: (@MainActor (DrawExposureLimits?) -> Void)?
-    var onLensesAvailable: (([CameraLensOption], CameraLens) -> Void)?
+    var onLensesAvailable: (@MainActor ([CameraLensOption], CameraLensSelection) -> Void)?
     var onFlashSupportChange: (@MainActor (Bool) -> Void)?
     var onHistogram: (([[Float]]) -> Void)?
     @MainActor private var pendingExposureUpdate: DispatchWorkItem?
@@ -81,6 +84,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 }
             }
             if !self.session.isRunning { self.session.startRunning() }
+            do {
+                try self.refreshActiveLens()
+            } catch {
+                DispatchQueue.main.async { completion(error) }
+                return
+            }
             self.publishFlashSupport()
             self.publishDrawExposureLimits()
             DispatchQueue.main.async { completion(self.session.isRunning ? nil : CameraError.unavailable) }
@@ -237,9 +246,15 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     private func resumeAfterInterruption() {
         sessionQueue.async {
-            guard self.wantsRunning else { return }
+            guard self.wantsRunning, self.configured else { return }
             self.cancelPendingDraw()
             if !self.session.isRunning { self.session.startRunning() }
+            do {
+                try self.refreshActiveLens()
+            } catch {
+                DispatchQueue.main.async { self.onStateChange?(false) }
+                return
+            }
             let ready = self.session.isRunning
             self.publishFlashSupport()
             self.publishDrawExposureLimits()
@@ -345,16 +360,19 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     func capture(priority: CapturePriority, flashEnabled: Bool, rotationAngle: CGFloat,
                  completion: @escaping (Result<Data, Error>) -> Void) {
         sessionQueue.async {
-            guard self.session.isRunning, let connection = self.photoOutput.connection(with: .video) else {
+            guard self.session.isRunning, let device = self.captureDevice,
+                  let connection = self.photoOutput.connection(with: .video) else {
                 DispatchQueue.main.async { completion(.failure(CameraError.unavailable)) }
                 return
             }
             guard self.pendingDraw == nil,
-                  !self.usesDrawExposure || self.captureDevice?.exposureMode == .custom else {
+                  device.videoZoomFactor == CGFloat(self.selectedLens.deviceZoomFactor),
+                  Self.supportsZoom(self.selectedLens.deviceZoomFactor, on: device),
+                  !self.usesDrawExposure || device.exposureMode == .custom else {
                 DispatchQueue.main.async { completion(.failure(CameraError.configurationFailed)) }
                 return
             }
-            if flashEnabled, !self.supportsFlash || self.captureDevice?.isFlashAvailable != true {
+            if flashEnabled, !self.supportsFlash || !device.isFlashAvailable {
                 DispatchQueue.main.async { completion(.failure(CameraError.flashUnavailable)) }
                 return
             }
@@ -394,67 +412,73 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
     }
 
-    func switchLens(to lens: CameraLens, exposureBias: Float,
+    func switchLens(to lens: CameraLensSelection, exposureBias: Float,
                     completion: @escaping (Error?) -> Void) {
         sessionQueue.async {
-            guard self.captures.isEmpty, !self.usesDrawExposure,
-                  let device = self.devicesByLens[lens],
+            guard self.session.isRunning, self.captures.isEmpty, !self.usesDrawExposure,
+                  let device = self.devicesByLens[lens.lens],
                   let previousInput = self.captureInput else {
                 DispatchQueue.main.async { completion(CameraError.unavailable) }
                 return
             }
-            guard previousInput.device.uniqueID != device.uniqueID else {
-                DispatchQueue.main.async { completion(nil) }
-                return
-            }
             do {
-                let newInput = try AVCaptureDeviceInput(device: device)
-                _ = try self.configureCameraControls(
-                    for: device, exposureBias: exposureBias,
-                    point: self.lastFocusPoint, lock: self.exposureLocked
-                )
-                self.session.beginConfiguration()
-                self.session.removeInput(previousInput)
-                guard self.session.canAddInput(newInput) else {
-                    self.session.addInput(previousInput)
-                    self.session.commitConfiguration()
-                    throw CameraError.configurationFailed
-                }
-                self.session.addInput(newInput)
-                self.session.commitConfiguration()
-                let range: ClosedRange<Float>
-                do {
-                    // The session may choose a new active format when it attaches the input.
-                    // Reapply the selected controls to the final format before reporting success.
-                    range = try self.configureCameraControls(
-                        for: device, exposureBias: exposureBias,
-                        point: self.lastFocusPoint, lock: self.exposureLocked
-                    )
-                } catch {
-                    self.session.beginConfiguration()
-                    self.session.removeInput(newInput)
-                    if self.session.canAddInput(previousInput) {
-                        self.session.addInput(previousInput)
+                if previousInput.device.uniqueID == device.uniqueID {
+                    // A crop on the same sensor preserves the current focus and exposure lock.
+                    try self.setZoom(lens.deviceZoomFactor, on: device)
+                } else {
+                    let newInput = try AVCaptureDeviceInput(device: device)
+                    _ = try self.configureCameraControls(for: device, exposureBias: exposureBias,
+                                                         point: self.lastFocusPoint, lock: self.exposureLocked)
+                    guard self.replaceInput(previousInput, with: newInput) else {
+                        throw CameraError.configurationFailed
                     }
-                    self.session.commitConfiguration()
-                    throw error
+                    do {
+                        // The photo preset can choose a different format after attaching the input.
+                        let range = try self.configureCameraControls(
+                            for: device, exposureBias: exposureBias,
+                            point: self.lastFocusPoint, lock: self.exposureLocked,
+                            zoomFactor: lens.deviceZoomFactor
+                        )
+                        self.captureInput = newInput
+                        self.captureDevice = device
+                        self.pendingExposureRelock?.cancel()
+                        self.pendingExposureRelock = nil
+                        if #available(iOS 18.0, *), self.cameraControlSlider != nil {
+                            self.installCameraControlSlider(in: range, bias: exposureBias)
+                        }
+                        DispatchQueue.main.async { self.onExposureRange?(range) }
+                    } catch {
+                        self.nativeZoomFactorsByLens[lens.lens] = Self.nativeZoomFactors(for: device)
+                        do {
+                            guard self.replaceInput(newInput, with: previousInput) else {
+                                throw CameraError.configurationFailed
+                            }
+                            self.applyPortraitPreviewRotation()
+                            try self.refreshActiveLens()
+                        } catch {
+                            self.resetCaptureConfiguration()
+                            DispatchQueue.main.async { self.onStateChange?(false) }
+                        }
+                        throw error
+                    }
                 }
-                self.pendingExposureRelock?.cancel()
-                self.pendingExposureRelock = nil
-                self.captureInput = newInput
-                self.captureDevice = device
-                if #available(iOS 18.0, *), self.cameraControlSlider != nil {
-                    self.installCameraControlSlider(in: range, bias: exposureBias)
-                }
+                self.selectedLens = lens
                 self.applyPortraitPreviewRotation()
+                self.nativeZoomFactorsByLens[lens.lens] = Self.nativeZoomFactors(for: device)
                 self.renderer.clear()
                 self.publishFlashSupport()
                 self.publishDrawExposureLimits()
-                DispatchQueue.main.async {
-                    self.onExposureRange?(range)
-                    completion(nil)
-                }
+                self.publishLenses()
+                DispatchQueue.main.async { completion(nil) }
             } catch {
+                if self.captureDevice === device {
+                    do {
+                        try self.refreshActiveLens()
+                    } catch {
+                        self.resetCaptureConfiguration()
+                        DispatchQueue.main.async { self.onStateChange?(false) }
+                    }
+                }
                 DispatchQueue.main.async { completion(error) }
             }
         }
@@ -485,18 +509,36 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             )
             zoomFactors.merge(factors) { existing, _ in existing }
         }
-        let lenses = CameraLens.allCases.compactMap { lens in
+        physicalLensOptions = CameraLens.allCases.compactMap { lens in
             devicesByLens[lens].map { _ in CameraLensOption(lens: lens, zoomFactor: zoomFactors[lens]) }
         }
         let input = try AVCaptureDeviceInput(device: device)
-        captureDevice = device
-        captureInput = input
-        let range = try configureCameraControls(for: device, exposureBias: 0,
-                                                point: nil, lock: false)
-        DispatchQueue.main.async {
-            self.onExposureRange?(range)
-            self.onLensesAvailable?(lenses, .wide)
+        do {
+            try configureSession(with: input)
+            nativeZoomFactorsByLens = [:]
+            // Inspect the actual .photo format with both outputs installed before offering a second lens's crop.
+            for option in physicalLensOptions where option.id.lens != .wide && option.zoomFactor != nil {
+                guard let otherDevice = devicesByLens[option.id.lens],
+                      otherDevice.formats.contains(where: { !$0.secondaryNativeResolutionZoomFactors.isEmpty }),
+                      let otherInput = try? AVCaptureDeviceInput(device: otherDevice),
+                      replaceInput(input, with: otherInput) else { continue }
+                nativeZoomFactorsByLens[option.id.lens] = Self.nativeZoomFactors(for: otherDevice)
+                guard replaceInput(otherInput, with: input) else { throw CameraError.configurationFailed }
+            }
+            let range = try configureCameraControls(for: device, exposureBias: 0,
+                                                    point: nil, lock: false, zoomFactor: 1)
+            captureDevice = device
+            captureInput = input
+            selectedLens = .wide
+            applyPortraitPreviewRotation()
+            DispatchQueue.main.async { self.onExposureRange?(range) }
+        } catch {
+            resetCaptureConfiguration()
+            throw error
         }
+    }
+
+    private func configureSession(with input: AVCaptureDeviceInput) throws {
         let video = AVCaptureVideoDataOutput()
         video.alwaysDiscardsLateVideoFrames = true
         video.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
@@ -505,14 +547,83 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         session.sessionPreset = .photo
-        guard session.canAddInput(input), session.canAddOutput(video), session.canAddOutput(photoOutput) else {
+        guard session.canAddInput(input) else { throw CameraError.configurationFailed }
+        session.addInput(input)
+        guard session.canAddOutput(video), session.canAddOutput(photoOutput) else {
             throw CameraError.configurationFailed
         }
-        session.addInput(input)
         session.addOutput(video)
         session.addOutput(photoOutput)
         photoOutput.maxPhotoQualityPrioritization = .quality
-        applyPortraitPreviewRotation()
+    }
+
+    private func replaceInput(_ current: AVCaptureDeviceInput, with replacement: AVCaptureDeviceInput) -> Bool {
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        session.removeInput(current)
+        guard session.canAddInput(replacement) else {
+            session.addInput(current)
+            return false
+        }
+        session.addInput(replacement)
+        return true
+    }
+
+    private func resetCaptureConfiguration() {
+        if session.isRunning { session.stopRunning() }
+        session.beginConfiguration()
+        for input in session.inputs { session.removeInput(input) }
+        for output in session.outputs { session.removeOutput(output) }
+        session.commitConfiguration()
+        captureInput = nil
+        captureDevice = nil
+        configured = false
+        renderer.clear()
+    }
+
+    private static func nativeZoomFactors(for device: AVCaptureDevice) -> [Double] {
+        device.activeFormat.secondaryNativeResolutionZoomFactors.map(Double.init).filter {
+            $0 > 1 && CGFloat($0) <= device.maxAvailableVideoZoomFactor
+                && CGFloat($0) >= device.minAvailableVideoZoomFactor
+        }
+    }
+
+    private static func supportsZoom(_ factor: Double, on device: AVCaptureDevice) -> Bool {
+        factor == 1 || nativeZoomFactors(for: device).contains(factor)
+    }
+
+    private func setZoom(_ factor: Double, on device: AVCaptureDevice) throws {
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        try applyZoom(factor, toLockedDevice: device)
+    }
+
+    private func applyZoom(_ factor: Double, toLockedDevice device: AVCaptureDevice) throws {
+        guard Self.supportsZoom(factor, on: device) else { throw CameraError.configurationFailed }
+        let requested = CGFloat(factor)
+        if device.videoZoomFactor != requested {
+            device.videoZoomFactor = requested
+            guard device.videoZoomFactor == requested else { throw CameraError.configurationFailed }
+        }
+    }
+
+    private func refreshActiveLens() throws {
+        guard let device = captureDevice else { throw CameraError.unavailable }
+        nativeZoomFactorsByLens[selectedLens.lens] = Self.nativeZoomFactors(for: device)
+        if !Self.supportsZoom(selectedLens.deviceZoomFactor, on: device) {
+            try setZoom(1, on: device)
+            selectedLens = CameraLensSelection(lens: selectedLens.lens)
+        } else if device.videoZoomFactor != CGFloat(selectedLens.deviceZoomFactor) {
+            try setZoom(selectedLens.deviceZoomFactor, on: device)
+        }
+        publishLenses()
+    }
+
+    private func publishLenses() {
+        let options = CameraLensOption.available(physical: physicalLensOptions,
+                                                 nativeZoomFactors: nativeZoomFactorsByLens)
+        let selected = selectedLens
+        DispatchQueue.main.async { self.onLensesAvailable?(options, selected) }
     }
 
     private func exposureRange(for device: AVCaptureDevice) -> ClosedRange<Float> {
@@ -522,7 +633,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     private func configureCameraControls(for device: AVCaptureDevice, exposureBias: Float,
-                                         point: CGPoint?, lock: Bool) throws -> ClosedRange<Float> {
+                                         point: CGPoint?, lock: Bool,
+                                         zoomFactor: Double? = nil) throws -> ClosedRange<Float> {
         let range = exposureRange(for: device)
         guard !lock || (point != nil && device.isFocusPointOfInterestSupported &&
                         device.isExposurePointOfInterestSupported &&
@@ -532,6 +644,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
+        if let zoomFactor { try applyZoom(zoomFactor, toLockedDevice: device) }
         device.setExposureTargetBias(min(range.upperBound, max(range.lowerBound, exposureBias)),
                                      completionHandler: nil)
         if let point {

@@ -1,6 +1,7 @@
 import XCTest
 import CoreImage
 import CoreGraphics
+import CoreVideo
 import ImageIO
 import Metal
 import UniformTypeIdentifiers
@@ -316,6 +317,7 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         let pending = CameraDrawRound(draw: draw, lens: .telephoto)
         var round = try JSONDecoder().decode(CameraDrawRound.self, from: JSONEncoder().encode(pending))
         XCTAssertEqual(round, pending)
+        XCTAssertEqual(round.lensSelection, CameraLensSelection(lens: .telephoto))
         XCTAssertNil(round.exposureBias)
         XCTAssertEqual(draw.summary, "1/8 с · ISO 200 · Контраст +23 · Зерно LFRD ISO 1600 · 40%")
         XCTAssertFalse(round.hasCaptured)
@@ -323,6 +325,10 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(round.hasCaptured)
         XCTAssertEqual(round.draw, draw)
         XCTAssertFalse(CameraDrawRound(draw: draw).hasCaptured)
+
+        let zoomed = CameraDrawRound(draw: draw, lens: .telephoto, deviceZoomFactor: 2)
+        let restored = try JSONDecoder().decode(CameraDrawRound.self, from: JSONEncoder().encode(zoomed))
+        XCTAssertEqual(restored.lensSelection, CameraLensSelection(lens: .telephoto, deviceZoomFactor: 2))
     }
 
     func testCameraDrawExposureBiasUsesISOFirstAndThenShutterWithinHardwareLimits() throws {
@@ -371,6 +377,36 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(option.zoomLabel)
         XCTAssertEqual(option.buttonLabel, "Теле")
         XCTAssertEqual(option.menuLabel, "Телефото")
+    }
+
+    func testNativeLensOptionsUseTheReportedFactorOnEachPhysicalCamera() {
+        let physical: [CameraLensOption] = [
+            CameraLensOption(lens: .ultraWide, zoomFactor: 0.5),
+            .wide,
+            CameraLensOption(lens: .telephoto, zoomFactor: 100.0 / 24)
+        ]
+        let options = CameraLensOption.available(physical: physical, nativeZoomFactors: [.wide: [2], .telephoto: [2]])
+        XCTAssertEqual(options.map(\.zoomFactor), [0.5, 1, 2, 100.0 / 24, 8])
+        XCTAssertEqual(options[2].id, CameraLensSelection(lens: .wide, deviceZoomFactor: 2))
+        XCTAssertEqual(options[4].id, CameraLensSelection(lens: .telephoto, deviceZoomFactor: 2))
+        XCTAssertEqual(Set(options.map(\.id)).count, options.count)
+
+        let mainOnly = CameraLensOption.available(physical: physical, nativeZoomFactors: [.wide: [2]])
+        XCTAssertEqual(mainOnly.map(\.zoomFactor), [0.5, 1, 2, 100.0 / 24])
+        let fiveTimes = CameraLensOption.available(
+            physical: [.wide, CameraLensOption(lens: .telephoto, zoomFactor: 5)],
+            nativeZoomFactors: [.telephoto: [2]]
+        )
+        XCTAssertEqual(fiveTimes.map(\.zoomFactor), [1, 5])
+    }
+
+    func testPhysicalLensTakesPrecedenceOverANativeCropWithTheSameLabel() {
+        let options = CameraLensOption.available(
+            physical: [.wide, CameraLensOption(lens: .telephoto, zoomFactor: 2)],
+            nativeZoomFactors: [.wide: [2]]
+        )
+        XCTAssertEqual(options.map(\.zoomFactor), [1, 2])
+        XCTAssertEqual(options[1].id, CameraLensSelection(lens: .telephoto))
     }
 
     func testWeightsNormalizeAndPreserveLastValidCombination() {
@@ -514,6 +550,39 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(upperLeft.x, 0, accuracy: 0.001)
         XCTAssertEqual(upperLeft.y, 1, accuracy: 0.001)
     }
+
+    func testFocusPointLeavesTheFrameAndReturnsWhenZoomIsReset() throws {
+        let preview = CGSize(width: 300, height: 500)
+        let frame = CGSize(width: 300, height: 400)
+        let tap = CGPoint(x: 30, y: 250)
+        let devicePoint = try XCTUnwrap(FocusPointMapper.devicePoint(for: tap, previewSize: preview, frameSize: frame))
+        let uncropped = FocusPointMapper.uncroppedPoint(for: devicePoint, zoomFactor: 1)
+        XCTAssertNil(FocusPointMapper.viewPoint(for: uncropped, zoomFactor: 2, previewSize: preview, frameSize: frame))
+        let restored = try XCTUnwrap(FocusPointMapper.viewPoint(for: uncropped, zoomFactor: 1,
+                                                               previewSize: preview, frameSize: frame))
+        XCTAssertEqual(restored.x, tap.x, accuracy: 0.001)
+        XCTAssertEqual(restored.y, tap.y, accuracy: 0.001)
+
+        let zoomed = FocusPointMapper.uncroppedPoint(for: devicePoint, zoomFactor: 2)
+        let zoomedTap = try XCTUnwrap(FocusPointMapper.viewPoint(for: zoomed, zoomFactor: 2,
+                                                                previewSize: preview, frameSize: frame))
+        XCTAssertEqual(zoomedTap.x, tap.x, accuracy: 0.001)
+        XCTAssertEqual(zoomedTap.y, tap.y, accuracy: 0.001)
+    }
+
+    #if canImport(MonoCamera)
+    func testPreviewKeepsPortraitSizeAcrossCameraFormatChanges() throws {
+        guard let renderer = MetalPreviewRenderer() else { throw XCTSkip("Metal unavailable") }
+        let portrait = CGSize(width: 480, height: 640)
+        for (width, height) in [(480, 640), (640, 480), (480, 640)] {
+            var buffer: CVPixelBuffer?
+            let status = CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &buffer)
+            XCTAssertEqual(status, kCVReturnSuccess)
+            renderer.submit(try XCTUnwrap(buffer))
+            XCTAssertEqual(renderer.frameSize, portrait, "Preview of \(width)×\(height) buffer")
+        }
+    }
+    #endif
 
     func testLandscapeJPEGExportAppliesOrientationExactlyOnce() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal unavailable") }

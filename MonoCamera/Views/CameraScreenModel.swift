@@ -22,7 +22,7 @@ protocol CameraScreenModel: ObservableObject {
     var canAdjustExposure: Bool { get }
     var isDrawExposureManual: Bool { get }
     var availableLenses: [CameraLensOption] { get }
-    var selectedLens: CameraLens { get }
+    var selectedLens: CameraLensSelection { get }
     var isSwitchingLens: Bool { get }
     var histogram: [[Float]] { get }
     var exposureEnabled: Bool { get }
@@ -59,7 +59,7 @@ protocol CameraScreenModel: ObservableObject {
     func setGrainPreview(_ enabled: Bool)
     func updateLevels(_ channel: LevelChannel, handle: Int, value: Float)
     func updateExposure(_ value: Float)
-    func selectLens(_ lens: CameraLens)
+    func selectLens(_ lens: CameraLensSelection)
     func reset()
     func save()
     func cancel()

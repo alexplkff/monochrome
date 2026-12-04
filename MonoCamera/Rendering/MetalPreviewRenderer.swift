@@ -2,12 +2,22 @@ import CoreImage
 import MetalKit
 
 final class MetalPreviewRenderer: @unchecked Sendable {
+    private struct Frame: @unchecked Sendable {
+        let buffer: CVPixelBuffer
+        let image: CIImage
+
+        init(buffer: CVPixelBuffer) {
+            self.buffer = buffer
+            // During camera reconfiguration, the video output can deliver a buffer before portrait rotation is applied.
+            image = DoubleExposureCompositor.portraitFrame(CIImage(cvPixelBuffer: buffer))
+        }
+    }
+
     let device: MTLDevice
     let engine: FilterEngine
     private let commandQueue: MTLCommandQueue
     private let lock = NSLock()
-    private var latestBuffer: CVPixelBuffer?
-    private var latestFrameSize: CGSize?
+    private var latestFrame: Frame?
     private var parameters: FilterParameters = .initialAA
     private var showsGrain = false
     private var exposure: DoubleExposurePreview?
@@ -21,17 +31,16 @@ final class MetalPreviewRenderer: @unchecked Sendable {
     }
 
     func submit(_ buffer: CVPixelBuffer) {
+        let frame = Frame(buffer: buffer)
         lock.lock()
-        latestBuffer = buffer // Replace any unrendered frame; never accumulate a queue.
-        latestFrameSize = CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
+        latestFrame = frame // Replace any unrendered frame; never accumulate a queue.
         generation &+= 1
         lock.unlock()
     }
 
     func clear() {
         lock.lock()
-        latestBuffer = nil
-        latestFrameSize = nil
+        latestFrame = nil
         generation &+= 1
         lock.unlock()
     }
@@ -39,7 +48,7 @@ final class MetalPreviewRenderer: @unchecked Sendable {
     var frameSize: CGSize? {
         lock.lock()
         defer { lock.unlock() }
-        return latestFrameSize
+        return latestFrame?.image.extent.size
     }
 
     func update(parameters: FilterParameters, showsGrain: Bool = false,
@@ -55,7 +64,7 @@ final class MetalPreviewRenderer: @unchecked Sendable {
     @MainActor
     func draw(in view: MTKView, after drawnGeneration: UInt64?) -> UInt64? {
         lock.lock()
-        let buffer = latestBuffer
+        let frame = latestFrame
         let settings = parameters
         let includesGrain = showsGrain
         let exposure = self.exposure
@@ -63,10 +72,10 @@ final class MetalPreviewRenderer: @unchecked Sendable {
         lock.unlock()
         let size = view.drawableSize
         guard currentGeneration != drawnGeneration, size.width > 0, size.height > 0,
-              let buffer, let drawable = view.currentDrawable,
+              let frame, let drawable = view.currentDrawable,
               let commandBuffer = commandQueue.makeCommandBuffer() else { return nil }
 
-        let video = CIImage(cvPixelBuffer: buffer)
+        let video = frame.image
         let source = exposure.map {
             DoubleExposureCompositor.compose(first: $0.first, second: video, settings: $0.settings)
         } ?? video
@@ -82,7 +91,7 @@ final class MetalPreviewRenderer: @unchecked Sendable {
             .composited(over: background)
         engine.context.render(output, to: drawable.texture, commandBuffer: commandBuffer,
                               bounds: target, colorSpace: engine.colorSpace)
-        commandBuffer.addCompletedHandler { _ in _ = buffer }
+        commandBuffer.addCompletedHandler { _ in _ = frame }
         commandBuffer.present(drawable)
         commandBuffer.commit()
         return currentGeneration

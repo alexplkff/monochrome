@@ -9,6 +9,8 @@ func editorSlider(_ title: String, value: Float, range: ClosedRange<Float>,
             .tint(CameraUIStyle.Palette.foreground)
         Text(title == "CONTRAST" ? String(Int(value)) : String(format: "%.2f", value))
             .frame(width: CameraUIStyle.Editor.sliderValueWidth, alignment: .trailing)
+       
     }
+    
     .font(CameraUIStyle.Typography.editorControl)
 }

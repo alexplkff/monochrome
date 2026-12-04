@@ -66,14 +66,14 @@ struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>
 struct CameraView: View {
     @StateObject private var model = CameraViewModel()
     @Environment(\.scenePhase) private var scenePhase
-
+    
     var body: some View {
         CameraScreen(model: model, onCameraControlAvailabilityChange: model.setCameraControlAvailability) {
             if let renderer = model.renderer {
                 GeometryReader { geometry in
                     CameraPreviewView(renderer: renderer)
                         .frame(width: geometry.size.width, height: geometry.size.height)
-                    CameraFocusOverlay(size: geometry.size, point: model.focusIndicatorPoint,
+                    CameraFocusOverlay(size: geometry.size, point: model.focusIndicatorPoint(in: geometry.size),
                                        isLocked: model.focusLocked) { location, lock in
                         model.focus(at: location, previewSize: geometry.size, lock: lock)
                     }
@@ -112,7 +112,9 @@ struct CameraView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             model.handleMemoryWarning()
         }
+        
     }
+    
 }
 
 #if DEBUG

@@ -21,10 +21,11 @@ final class CameraViewModel: ObservableObject {
     @Published private var autoExposureBias: Float = 0
     @Published private var autoExposureRange = CameraController.preferredExposureRange
     @Published private(set) var availableLenses: [CameraLensOption] = [.wide]
-    @Published private(set) var selectedLens: CameraLens = .wide
+    @Published private(set) var selectedLens: CameraLensSelection = .wide
     @Published private(set) var isSwitchingLens = false
     @Published private(set) var histogram = Array(repeating: Array(repeating: Float(0), count: 64), count: 4)
-    @Published private(set) var focusIndicatorPoint: CGPoint?
+    @Published private var uncroppedFocusPoint: CGPoint?
+    private var focusFrameSize: CGSize?
     @Published private(set) var focusLocked = false
     @Published private(set) var exposureEnabled = false
     @Published private(set) var exposureSettings = DoubleExposureSettings()
@@ -55,7 +56,7 @@ final class CameraViewModel: ObservableObject {
     var drawSummary: String? { drawRound?.adjustedDraw(using: drawExposureLimits).summary }
     var canResumeDraw: Bool {
         guard drawRound == nil, let unfinishedDraw else { return false }
-        return availableLenses.contains { $0.lens == unfinishedDraw.lens }
+        return availableLenses.contains { $0.id == unfinishedDraw.lensSelection }
     }
     var canRollDraw: Bool {
         drawEnabled && cameraReady && !isApplyingDraw && !isCapturing && !isSwitchingLens
@@ -173,10 +174,8 @@ final class CameraViewModel: ObservableObject {
             self.applyAutoExposure(value, synchronizesCameraControl: false)
         }
         self.controller?.onLensesAvailable = { [weak self] lenses, selected in
-            Task { @MainActor in
-                self?.availableLenses = lenses
-                self?.selectedLens = selected
-            }
+            self?.availableLenses = lenses
+            self?.selectedLens = selected
         }
         self.controller?.onHistogram = { [weak self] bins in
             self?.histogram = bins
@@ -329,7 +328,8 @@ final class CameraViewModel: ObservableObject {
         controller?.stop()
         starting = false
         focusRequest += 1
-        focusIndicatorPoint = nil
+        uncroppedFocusPoint = nil
+        focusFrameSize = nil
         focusLocked = false
     }
 
@@ -370,9 +370,10 @@ final class CameraViewModel: ObservableObject {
     func rollDraw() {
         guard canRollDraw else { return }
         var round: CameraDrawRound
-        if canResumeDraw, let unfinishedDraw {
-            guard selectedLens == unfinishedDraw.lens else {
-                errorMessage = "Чтобы продолжить жребий, выберите объектив «\(unfinishedDraw.lens.name)»."
+        if let unfinishedDraw, drawRound == nil,
+           let option = availableLenses.first(where: { $0.id == unfinishedDraw.lensSelection }) {
+            guard selectedLens == option.id else {
+                errorMessage = "Чтобы продолжить жребий, выберите «\(option.menuLabel)»."
                 showsError = true
                 return
             }
@@ -380,7 +381,8 @@ final class CameraViewModel: ObservableObject {
         } else {
             let draw = CameraDraw.random(base: draft, limits: drawExposureLimits,
                                          supportsGrain: renderer?.engine.supportsGrain == true)
-            round = CameraDrawRound(draw: draw, lens: selectedLens)
+            round = CameraDrawRound(draw: draw, lens: selectedLens.lens,
+                                    deviceZoomFactor: selectedLens.deviceZoomFactor)
         }
         if let exposure = round.draw.exposure, let limits = drawExposureLimits {
             let range = limits.biasRange(for: exposure, within: CameraController.preferredExposureRange)
@@ -441,21 +443,30 @@ final class CameraViewModel: ObservableObject {
               let devicePoint = FocusPointMapper.devicePoint(for: viewPoint,
                                                               previewSize: previewSize,
                                                               frameSize: frameSize) else { return }
+        let zoomFactor = selectedLens.deviceZoomFactor
         focusRequest += 1
         let request = focusRequest
         controller.focusAndExpose(at: devicePoint, lock: lock) { [weak self] error in
             guard let self, self.focusRequest == request else { return }
             if let error { self.show(error); return }
-            self.focusIndicatorPoint = viewPoint
+            self.focusFrameSize = frameSize
+            self.uncroppedFocusPoint = FocusPointMapper.uncroppedPoint(for: devicePoint, zoomFactor: zoomFactor)
             self.focusLocked = lock
             if !lock {
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(for: .seconds(2))
                     guard let self, self.focusRequest == request, !self.focusLocked else { return }
-                    self.focusIndicatorPoint = nil
+                    self.uncroppedFocusPoint = nil
                 }
             }
         }
+    }
+
+    func focusIndicatorPoint(in previewSize: CGSize) -> CGPoint? {
+        guard let uncroppedFocusPoint,
+              let frameSize = renderer?.frameSize ?? focusFrameSize else { return nil }
+        return FocusPointMapper.viewPoint(for: uncroppedFocusPoint, zoomFactor: selectedLens.deviceZoomFactor,
+                                          previewSize: previewSize, frameSize: frameSize)
     }
 
     func select(_ number: Int) {
@@ -611,19 +622,15 @@ final class CameraViewModel: ObservableObject {
         controller?.setCameraControlAvailability(available, exposureBias: autoExposureBias)
     }
 
-    func selectLens(_ lens: CameraLens) {
+    func selectLens(_ lens: CameraLensSelection) {
         guard drawRound == nil, !isApplyingDraw, cameraReady, !isCapturing, !isSwitchingLens,
-              availableLenses.contains(where: { $0.lens == lens }),
+              lens != selectedLens, availableLenses.contains(where: { $0.id == lens }),
               let controller else { return }
         isSwitchingLens = true
         controller.switchLens(to: lens, exposureBias: autoExposureBias) { [weak self] error in
             guard let self else { return }
             self.isSwitchingLens = false
-            if let error {
-                self.show(error)
-            } else {
-                self.selectedLens = lens
-            }
+            if let error { self.show(error) }
         }
     }
 

@@ -32,7 +32,7 @@ final class CameraDesignModel: CameraScreenModel {
     @Published var errorMessage = ""
     @Published var showsError = false
     @Published private var autoExposureBias: Float = 0
-    @Published private(set) var selectedLens: CameraLens = .wide
+    @Published private(set) var selectedLens: CameraLensSelection = .wide
     @Published private(set) var exposureEnabled = false
     @Published private(set) var exposureSettings = DoubleExposureSettings()
     @Published private(set) var hasExposureFirst = false
@@ -66,7 +66,9 @@ final class CameraDesignModel: CameraScreenModel {
     let availableLenses: [CameraLensOption] = [
         CameraLensOption(lens: .ultraWide, zoomFactor: 0.5),
         .wide,
-        CameraLensOption(lens: .telephoto, zoomFactor: 4)
+        CameraLensOption(lens: .wide, zoomFactor: 2, deviceZoomFactor: 2),
+        CameraLensOption(lens: .telephoto, zoomFactor: 4),
+        CameraLensOption(lens: .telephoto, zoomFactor: 8, deviceZoomFactor: 2)
     ]
     let isSwitchingLens = false
     let exposureFailures: [ExposureRecord] = []
@@ -175,7 +177,7 @@ final class CameraDesignModel: CameraScreenModel {
             autoExposureBias = value
         }
     }
-    func selectLens(_ lens: CameraLens) { selectedLens = lens }
+    func selectLens(_ lens: CameraLensSelection) { selectedLens = lens }
     func reset() {
         let preset = presets.first(where: { $0.number == selectedNumber })
         toneDraft = preset?.toneDraft ?? ProfileToneDraft(active: .initialAA)
@@ -214,7 +216,8 @@ final class CameraDesignModel: CameraScreenModel {
         }
         let previousBias = drawRound?.exposureBias ?? 0
         let draw = CameraDraw.random(base: draft, limits: drawExposureLimits, supportsGrain: true)
-        drawRound = CameraDrawRound(draw: draw, lens: selectedLens)
+        drawRound = CameraDrawRound(draw: draw, lens: selectedLens.lens,
+                                    deviceZoomFactor: selectedLens.deviceZoomFactor)
         let range = exposureRange
         drawRound?.setExposureBias(previousBias, within: range)
         unfinishedDraw = drawRound

@@ -90,12 +90,18 @@ struct CameraDraw: Codable, Equatable, Sendable {
 struct CameraDrawRound: Codable, Equatable, Sendable {
     let draw: CameraDraw
     let lens: CameraLens
+    private let deviceZoomFactor: Double?
     private(set) var exposureBias: Float?
     private(set) var hasCaptured = false
 
-    init(draw: CameraDraw, lens: CameraLens = .wide) {
+    var lensSelection: CameraLensSelection {
+        CameraLensSelection(lens: lens, deviceZoomFactor: deviceZoomFactor ?? 1)
+    }
+
+    init(draw: CameraDraw, lens: CameraLens = .wide, deviceZoomFactor: Double = 1) {
         self.draw = draw
         self.lens = lens
+        self.deviceZoomFactor = deviceZoomFactor == 1 ? nil : deviceZoomFactor
     }
 
     mutating func recordCapture() {

@@ -101,7 +101,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         }
         .onDisappear { onCameraControlAvailabilityChange?(false) }
     }
-
+    
     private var captureModeControl: some View {
         HStack(spacing: CameraUIStyle.Camera.modeSpacing) {
             Menu {
@@ -129,7 +129,8 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             .disabled(model.isCapturing || model.isPreparingExposure || isLoadingPhoto)
             .accessibilityIdentifier("captureModeMenu")
             Spacer(minLength: 0)
-
+            
+            
             if model.exposureEnabled && !usingDrawSettings {
                 Text(model.hasExposureFirst ? "Кадр 2/2" : "Кадр 1/2")
                     .foregroundStyle(CameraUIStyle.Palette.frameCounter)
@@ -328,10 +329,10 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     }
 
     private var cameraMenu: some View {
-        let selected = model.availableLenses.first { $0.lens == model.selectedLens } ?? .wide
+        let selected = model.availableLenses.first { $0.id == model.selectedLens } ?? .wide
         return Menu {
             ForEach(model.availableLenses) { option in
-                Button { model.selectLens(option.lens) } label: {
+                Button { model.selectLens(option.id) } label: {
                     if selected.id == option.id {
                         Label(option.menuLabel, systemImage: "checkmark")
                     } else {

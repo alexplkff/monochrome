@@ -30,16 +30,20 @@ struct DoubleExposurePreview: @unchecked Sendable {
 }
 
 enum DoubleExposureCompositor {
+    static func portraitFrame(_ image: CIImage) -> CIImage {
+        // The live camera frame uses a 90-degree rotation from the rear sensor.
+        image.extent.width > image.extent.height ? image.oriented(.right) : image
+    }
+
     // Same graph and full-frame geometry for video and photographs. The context's
     // sRGB working space is shared with the existing tone/grain pipeline.
     static func compose(first: CIImage, second: CIImage, settings: DoubleExposureSettings) -> CIImage {
         let canvas = second.extent
-        let scale = min(canvas.width / first.extent.width, canvas.height / first.extent.height)
-        let normalized = first.transformed(by: CGAffineTransform(translationX: -first.extent.minX,
-                                                                  y: -first.extent.minY))
-        let fitted = normalized.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        let positioned = fitted.transformed(by: CGAffineTransform(
-            translationX: canvas.midX - fitted.extent.midX, y: canvas.midY - fitted.extent.midY))
+        let scale = max(canvas.width / first.extent.width, canvas.height / first.extent.height)
+        let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+                                          tx: canvas.midX - first.extent.midX * scale,
+                                          ty: canvas.midY - first.extent.midY * scale)
+        let positioned = first.clampedToExtent().transformed(by: transform).cropped(to: canvas)
         func brighten(_ image: CIImage, _ value: Float) -> CIImage {
             image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: settings.safeBrightness(value)])
                 .applyingFilter("CIColorClamp", parameters: [
@@ -57,7 +61,7 @@ enum DoubleExposureCompositor {
         case .screen:
             effect = b.applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: firstOnBlack])
         case .multiply:
-            // Missing first-image pixels use the neutral white for Multiply, not black.
+            // Transparent pixels in an imported first image are neutral for Multiply.
             let white = CIImage(color: .white).cropped(to: canvas)
             effect = b.applyingFilter("CIMultiplyBlendMode", parameters: [
                 kCIInputBackgroundImageKey: a.composited(over: white)
@@ -76,19 +80,25 @@ enum DoubleExposureCompositor {
         return try decoded(source, maxDimension: maxDimension)
     }
 
-    static func exportFirst(_ data: Data, canvas: CGRect) throws -> CIImage {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { throw CameraError.invalidPhoto }
-        // No first-image detail beyond the output canvas can survive aspect-fit.
-        return try decoded(source, maxDimension: Int(ceil(max(canvas.width, canvas.height))))
+    static func composeForExport(first data: Data, second: CIImage, settings: DoubleExposureSettings) throws -> CIImage {
+        guard let firstSource = CGImageSourceCreateWithData(data as CFData, nil) else { throw CameraError.invalidPhoto }
+        let first = try decoded(firstSource, maxDimension: Int(ceil(max(second.extent.width, second.extent.height))))
+        let composite = compose(first: first, second: portraitFrame(second), settings: settings)
+        // Match the viewfinder while blending, then apply the second photo's display orientation.
+        let sensorFrame = second.extent.width > second.extent.height ? composite.oriented(.left) : composite
+        let orientation = (second.properties[kCGImagePropertyOrientation as String] as? NSNumber)
+            .flatMap { CGImagePropertyOrientation(rawValue: $0.uint32Value) } ?? .up
+        return sensorFrame.oriented(orientation)
     }
 
     private static func decoded(_ source: CGImageSource, maxDimension: Int) throws -> CIImage {
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceCreateThumbnailWithTransform: false,
                 kCGImageSourceThumbnailMaxPixelSize: maxDimension,
                 kCGImageSourceShouldCacheImmediately: true
         ] as CFDictionary) else { throw CameraError.invalidPhoto }
-        return CIImage(cgImage: image)
+        // EXIF records how the source was held. Use the stored pixels for camera alignment.
+        return portraitFrame(CIImage(cgImage: image))
     }
 }

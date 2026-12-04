@@ -35,23 +35,106 @@ final class DoubleExposureTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(Double(pixels(equal, engine)[0]), expected, accuracy: 1)
     }
 
-    func testWholeFrameFitAndOutsidePixelsAcrossAllModes() throws {
+    func testFirstLayerFillsEntireSecondFrameAcrossAllModes() throws {
         let engine = try engine()
-        let first = image(0.4, rect: CGRect(x: 17, y: 21, width: 40, height: 20))
+        let first = image(0.4, rect: CGRect(x: 17, y: 21, width: 80, height: 80))
         let second = image(0.8, rect: CGRect(x: 5, y: 7, width: 40, height: 80))
+        let expected = image(0.4, rect: second.extent)
         for mode in ExposureBlendMode.allCases {
             var settings = DoubleExposureSettings(mode: mode, strength: 0)
             let zero = DoubleExposureCompositor.compose(first: first, second: second, settings: settings)
             XCTAssertEqual(zero.extent, second.extent)
-            let bytes = pixels(zero, engine)
-            XCTAssertEqual(bytes[0], 0)
-            XCTAssertGreaterThan(bytes[(40 * 40 + 20) * 4], 0)
-            settings.strength = 100
-            let full = pixels(DoubleExposureCompositor.compose(first: first, second: second, settings: settings), engine)
-            XCTAssertEqual(full[0], pixels(second, engine)[0], "Outside first must show second even in Multiply")
-            settings.strength = 50
-            let half = pixels(DoubleExposureCompositor.compose(first: first, second: second, settings: settings), engine)
-            XCTAssertEqual(Double(half[0]), Double(full[0]) / 2, accuracy: 1)
+            XCTAssertEqual(pixels(zero, engine), pixels(expected, engine))
+            for strength: Float in [50, 100] {
+                settings.strength = strength
+                let composite = DoubleExposureCompositor.compose(first: first, second: second, settings: settings)
+                let filled = DoubleExposureCompositor.compose(first: expected, second: second, settings: settings)
+                XCTAssertEqual(pixels(composite, engine), pixels(filled, engine))
+            }
+        }
+    }
+
+    func testSquareImportIsCroppedAroundItsCenterAndRestoredWithoutStretching() async throws {
+        let engine = try engine()
+        let extent = CGRect(x: 17, y: 21, width: 80, height: 80)
+        let base = image(0.15, rect: extent)
+        // Two interior markers survive the crop. Bright strips at both edges must be removed.
+        let first = image(1, rect: CGRect(x: 17, y: 21, width: 10, height: 80))
+            .composited(over: image(1, rect: CGRect(x: 87, y: 21, width: 10, height: 80)))
+            .composited(over: image(0.5, rect: CGRect(x: 38, y: 37, width: 8, height: 8)))
+            .composited(over: image(0.75, rect: CGRect(x: 68, y: 77, width: 8, height: 8)))
+            .composited(over: base)
+        let canvas = CGRect(x: 5, y: 7, width: 60, height: 80)
+        let second = image(0, rect: canvas)
+        let settings = DoubleExposureSettings(strength: 0)
+        let result = DoubleExposureCompositor.compose(first: first, second: second, settings: settings)
+        let expected = image(0.5, rect: CGRect(x: 16, y: 23, width: 8, height: 8))
+            .composited(over: image(0.75, rect: CGRect(x: 46, y: 63, width: 8, height: 8)))
+            .composited(over: image(0.15, rect: canvas))
+        XCTAssertEqual(result.extent, canvas)
+        XCTAssertEqual(pixels(result, engine), pixels(expected, engine))
+
+        let directory = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let imported = try photo(XCTUnwrap(engine.context.createCGImage(first, from: extent)))
+        let store = DoubleExposureStore(directory: directory)
+        let record = try await store.begin(first: imported, imported: true)
+        let restored = DoubleExposureStore(directory: directory)
+        let url = await restored.sourceURL(record.id)
+        let restoredFirst = try DoubleExposureCompositor.previewImage(at: url)
+        let preview = DoubleExposureCompositor.compose(first: restoredFirst, second: second, settings: settings)
+        let saved = try await restored.source(record.id)
+        let jpeg = try engine.jpeg(from: photo(0, width: 60, height: 80), parameters: .initialAA,
+                                   firstExposure: saved, exposureSettings: settings)
+        let decoded = try XCTUnwrap(CIImage(data: jpeg))
+        checkQuadrants(preview, against: expected, engine: engine)
+        checkQuadrants(decoded, against: expected, engine: engine)
+    }
+
+    func testPreviewAndExportAlignWithJPEGCameraSources() throws {
+        try checkCaptureOrientations(sourceType: .jpeg)
+    }
+
+    func testPreviewAndExportAlignWithHEICCameraSources() throws {
+        let formats = CGImageDestinationCopyTypeIdentifiers() as NSArray
+        guard formats.contains(UTType.heic.identifier) else { throw XCTSkip("HEIC encoding unavailable") }
+        try checkCaptureOrientations(sourceType: .heic)
+    }
+
+    private func checkCaptureOrientations(sourceType: UTType) throws {
+        let engine = try engine()
+        let directory = tempDirectory()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let extent = CGRect(x: 0, y: 0, width: 96, height: 72)
+        let scene = image(0.82, rect: CGRect(x: 0, y: 0, width: 48, height: 36))
+            .composited(over: image(0.45, rect: CGRect(x: 48, y: 36, width: 48, height: 36)))
+            .composited(over: image(0.12, rect: extent))
+        let sensor = try XCTUnwrap(engine.context.createCGImage(scene, from: extent))
+        let settings = DoubleExposureSettings(mode: .normal, strength: 50)
+        let expectedPreview = scene.oriented(.right)
+        let video = CIImage(cgImage: sensor).oriented(.right)
+        let firstURL = directory.appendingPathComponent("first.image")
+
+        let pairs: [(CGImagePropertyOrientation, CGImagePropertyOrientation)] = [
+            (.up, .right), (.down, .right), (.right, .up), (.right, .down), (.left, .right)
+        ]
+        for (firstOrientation, secondOrientation) in pairs {
+            let first = try photo(sensor, type: sourceType, orientation: firstOrientation)
+            try first.write(to: firstURL)
+            let previewFirst = try DoubleExposureCompositor.previewImage(at: firstURL)
+            let preview = DoubleExposureCompositor.compose(first: previewFirst, second: video, settings: settings)
+            XCTAssertEqual(preview.extent, expectedPreview.extent)
+            checkQuadrants(preview, against: expectedPreview, engine: engine)
+
+            let second = try photo(sensor, type: sourceType, orientation: secondOrientation)
+            let jpeg = try engine.jpeg(from: second, parameters: .initialAA, firstExposure: first,
+                                       exposureSettings: settings)
+            let result = try XCTUnwrap(CIImage(data: jpeg, options: [.applyOrientationProperty: true]))
+            let expectedJPEG = scene.oriented(secondOrientation)
+            XCTAssertEqual(result.extent, expectedJPEG.extent)
+            checkQuadrants(result, against: expectedJPEG, engine: engine)
         }
     }
 
@@ -279,6 +362,20 @@ final class DoubleExposureTests: XCTestCase, @unchecked Sendable {
         }
         return result
     }
+    private func checkQuadrants(_ result: CIImage, against expected: CIImage, engine: FilterEngine,
+                                file: StaticString = #filePath, line: UInt = #line) {
+        let actualPixels = pixels(result, engine)
+        let expectedPixels = pixels(expected, engine)
+        let width = Int(expected.extent.width)
+        let height = Int(expected.extent.height)
+        for y in [height / 4, height * 3 / 4] {
+            for x in [width / 4, width * 3 / 4] {
+                let index = (y * width + x) * 4
+                XCTAssertEqual(Double(actualPixels[index]), Double(expectedPixels[index]), accuracy: 4,
+                               file: file, line: line)
+            }
+        }
+    }
     private func photo(_ value: CGFloat, width: Int = 32, height: Int = 32) throws -> Data {
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
         let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
@@ -286,9 +383,13 @@ final class DoubleExposureTests: XCTestCase, @unchecked Sendable {
                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         context.setFillColor(CGColor(gray: value, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return try photo(XCTUnwrap(context.makeImage()))
+    }
+    private func photo(_ image: CGImage, type: UTType = .jpeg,
+                       orientation: CGImagePropertyOrientation = .up) throws -> Data {
         let data = NSMutableData()
-        let output = try XCTUnwrap(CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil))
-        CGImageDestinationAddImage(output, try XCTUnwrap(context.makeImage()), nil)
+        let output = try XCTUnwrap(CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(output, image, [kCGImagePropertyOrientation: orientation.rawValue] as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(output))
         return data as Data
     }
