@@ -62,11 +62,6 @@ xcodebuild -project MonoCamera.xcodeproj -scheme MonoCamera \
   CODE_SIGNING_ALLOWED=NO build-for-testing
 ```
 
-### Тесты общего кода на macOS
-
-```sh
-swift test
-```
 
 [Политика конфиденциальности](PRIVACY.md)
 
