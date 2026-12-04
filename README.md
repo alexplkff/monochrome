@@ -42,27 +42,3 @@ MonoCamera снимает чёрно-белые фотографии на iPhone
 ### Жребий
 
 Откройте "Настройки съёмки" через шестерёнку и включите "Жребий". По кнопке "Бросить жребий" MonoCamera случайно выбирает контраст и параметры зерна. Если выбранный объектив поддерживает ручную экспозицию, приложение также выбирает выдержку и светочувствительность. Результат виден в видоискателе. Чтобы получить другой набор настроек до спуска, нажмите "Перекинуть жребий".
-
-## Запуск и разработка
-
-1. Откройте `MonoCamera.xcodeproj` в Xcode 26.3 или новее.
-2. Выберите цель `MonoCamera` и укажите команду подписи в разделе "Signing & Capabilities".
-3. Подключите iPhone с iOS 18 или новее. Выберите его в Xcode и нажмите "Run".
-4. При первом запуске разрешите доступ к камере и добавление снимков в "Фото".
-
-Интерфейс использует SwiftUI. MonoCamera захватывает кадры через AVFoundation, обрабатывает их с помощью Core Image и Metal и сохраняет в "Фото" через PhotoKit.
-
-Чтобы открыть интерфейс без камеры, запустите SwiftUI Preview в [CameraView.swift](MonoCamera/Views/CameraView.swift). В сборке "Debug" для этого можно передать аргумент `--camera-preview=camera`.
-
-### Сборка для iOS без подписи
-
-```sh
-xcodebuild -project MonoCamera.xcodeproj -scheme MonoCamera \
-  -configuration Debug -destination 'generic/platform=iOS' \
-  CODE_SIGNING_ALLOWED=NO build-for-testing
-```
-
-
-[Политика конфиденциальности](PRIVACY.md)
-
-[Глоссарий проекта](GLOSSARY.md)
