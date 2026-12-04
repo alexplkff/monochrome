@@ -14,9 +14,23 @@ struct ProfileShootingSettings: Codable, Equatable, Sendable {
     var shutterDelayEnabled = false
     var shutterDelayMilliseconds = shutterDelayRange.lowerBound
     var flashEnabled = false
+    var clippingPreviewEnabled = false
 
     var safeShutterDelayMilliseconds: Int {
         min(Self.shutterDelayRange.upperBound, max(Self.shutterDelayRange.lowerBound, shutterDelayMilliseconds))
+    }
+}
+
+extension ProfileShootingSettings {
+    init(from decoder: Decoder) throws {
+        let settings = try decoder.container(keyedBy: CodingKeys.self)
+        capturePriority = try settings.decodeIfPresent(CapturePriority.self, forKey: .capturePriority) ?? .quality
+        grainPreviewEnabled = try settings.decodeIfPresent(Bool.self, forKey: .grainPreviewEnabled) ?? false
+        shutterDelayEnabled = try settings.decodeIfPresent(Bool.self, forKey: .shutterDelayEnabled) ?? false
+        shutterDelayMilliseconds = try settings.decodeIfPresent(Int.self, forKey: .shutterDelayMilliseconds)
+            ?? Self.shutterDelayRange.lowerBound
+        flashEnabled = try settings.decodeIfPresent(Bool.self, forKey: .flashEnabled) ?? false
+        clippingPreviewEnabled = try settings.decodeIfPresent(Bool.self, forKey: .clippingPreviewEnabled) ?? false
     }
 }
 

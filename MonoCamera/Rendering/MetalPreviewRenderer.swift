@@ -20,6 +20,7 @@ final class MetalPreviewRenderer: @unchecked Sendable {
     private var latestFrame: Frame?
     private var parameters: FilterParameters = .initialAA
     private var showsGrain = false
+    private var showsClipping = false
     private var exposure: DoubleExposurePreview?
     private var generation: UInt64 = 0
 
@@ -51,11 +52,12 @@ final class MetalPreviewRenderer: @unchecked Sendable {
         return latestFrame?.image.extent.size
     }
 
-    func update(parameters: FilterParameters, showsGrain: Bool = false,
+    func update(parameters: FilterParameters, showsGrain: Bool = false, showsClipping: Bool = false,
                 exposure: DoubleExposurePreview? = nil) {
         lock.lock()
         self.parameters = parameters
         self.showsGrain = showsGrain
+        self.showsClipping = showsClipping
         self.exposure = exposure
         generation &+= 1
         lock.unlock()
@@ -67,6 +69,7 @@ final class MetalPreviewRenderer: @unchecked Sendable {
         let frame = latestFrame
         let settings = parameters
         let includesGrain = showsGrain
+        let includesClipping = showsClipping
         let exposure = self.exposure
         let currentGeneration = generation
         lock.unlock()
@@ -79,16 +82,24 @@ final class MetalPreviewRenderer: @unchecked Sendable {
         let source = exposure.map {
             DoubleExposureCompositor.compose(first: $0.first, second: video, settings: $0.settings)
         } ?? video
-        let filtered = engine.apply(source, parameters: settings, includesGrain: includesGrain)
+        let tone = engine.previewTone(to: source, parameters: settings)
+        let filtered = includesGrain ? engine.previewGrain(to: tone, parameters: settings) : tone
         let target = CGRect(origin: .zero, size: size)
         // Show the entire camera frame. Any unused area stays black instead of cropping the photo.
         let scale = min(target.width / filtered.extent.width, target.height / filtered.extent.height)
-        let scaled = filtered.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let scaling = CGAffineTransform(scaleX: scale, y: scale)
+        let scaled = filtered.transformed(by: scaling)
         let x = (target.width - scaled.extent.width) / 2 - scaled.extent.minX
         let y = (target.height - scaled.extent.height) / 2 - scaled.extent.minY
+        let position = CGAffineTransform(translationX: x, y: y)
+        let positioned = scaled.transformed(by: position)
+        // Grain can introduce isolated dark or bright pixels. Diagnose the processed tone underneath it.
+        let preview = includesClipping ? ViewfinderClipping.overlay(
+            on: positioned, using: tone.transformed(by: scaling).transformed(by: position),
+            stripeWidth: Float(2 * view.contentScaleFactor)
+        ) : positioned
         let background = CIImage(color: .black).cropped(to: target)
-        let output = scaled.transformed(by: CGAffineTransform(translationX: x, y: y))
-            .composited(over: background)
+        let output = preview.composited(over: background)
         engine.context.render(output, to: drawable.texture, commandBuffer: commandBuffer,
                               bounds: target, colorSpace: engine.colorSpace)
         commandBuffer.addCompletedHandler { _ in _ = frame }

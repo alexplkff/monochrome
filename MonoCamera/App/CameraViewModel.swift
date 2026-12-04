@@ -11,7 +11,11 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var availableLUTs: [CubeLUTReference]
     @Published private(set) var selectedNumber: Int
     @Published private var toneDraft: ProfileToneDraft
-    @Published var shootingSettings: ProfileShootingSettings
+    @Published var shootingSettings: ProfileShootingSettings {
+        didSet {
+            if shootingSettings.clippingPreviewEnabled != oldValue.clippingPreviewEnabled { publishPreview() }
+        }
+    }
     @Published var editorVisible = false {
         didSet {
             if editorVisible != oldValue { controller?.setHistogramEnabled(editorVisible) }
@@ -798,7 +802,8 @@ final class CameraViewModel: ObservableObject {
 
     private func publishPreview() {
         renderer?.update(parameters: drawRound?.draw.parameters ?? draft,
-                         showsGrain: drawRound != nil || shootingSettings.grainPreviewEnabled, exposure: exposurePreview)
+                         showsGrain: drawRound != nil || shootingSettings.grainPreviewEnabled,
+                         showsClipping: shootingSettings.clippingPreviewEnabled, exposure: exposurePreview)
     }
 
     private func show(_ error: Error) {

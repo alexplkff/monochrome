@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import PhotosUI
+import CoreImage
 
 // Экран и его компоненты получают состояние и действия от модели.
 struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>: View {
@@ -19,9 +20,12 @@ struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>
                 CameraUIStyle.Palette.background.ignoresSafeArea()
                 viewfinder()
                     .frame(width: geometry.size.width, height: geometry.size.width * CameraUIStyle.Camera.viewfinderHeightRatio)
+                    .overlay(alignment: .top) {
+                        if model.shootingSettings.clippingPreviewEnabled { ClippingLegend() }
+                    }
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
-                    CameraControlsView(model: model, exposurePhoto: $exposurePhoto, isLoadingPhoto: isLoadingPhoto,
+                    CameraControlsView(model: model, isLoadingPhoto: isLoadingPhoto,
                                        onCameraControlAvailabilityChange: onCameraControlAvailabilityChange)
                 }
                 .frame(width: geometry.size.width, height: geometry.size.height)
@@ -62,6 +66,43 @@ struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>
     }
 }
 
+private struct ClippingLegend: View {
+    var body: some View {
+        HStack(spacing: 14) {
+            item("Пересветы", color: ViewfinderClipping.highlightColor, rises: true)
+            item("Тени", color: ViewfinderClipping.shadowColor, rises: false)
+        }
+        .font(CameraUIStyle.Typography.caption)
+        .foregroundStyle(CameraUIStyle.Palette.foreground)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(CameraUIStyle.Palette.focusBackground, in: Capsule())
+        .padding(.top, 6)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Красная штриховка — пересветы, синяя — тени")
+    }
+
+    private func item(_ label: String, color: CIColor, rises: Bool) -> some View {
+        let foreground = Color(uiColor: UIColor(ciColor: color))
+        return HStack(spacing: 5) {
+            Canvas { context, size in
+                let stripes = Path { path in
+                    for x in stride(from: -size.height, to: size.width + size.height, by: 4) {
+                        path.move(to: CGPoint(x: x, y: 0))
+                        path.addLine(to: CGPoint(x: x + (rises ? -size.height : size.height), y: size.height))
+                    }
+                }
+                context.stroke(stripes, with: .color(foreground), lineWidth: 1.5)
+            }
+            .frame(width: 12, height: 9)
+            .background(foreground.opacity(0.25))
+            .clipShape(.rect(cornerRadius: 2))
+            Text(label)
+        }
+    }
+}
+
 // В обычном запуске только эта точка создаёт модель камеры и её оборудование.
 struct CameraView: View {
     @StateObject private var model = CameraViewModel()
@@ -86,6 +127,9 @@ struct CameraView: View {
         } liveFrame: {
             if let renderer = model.renderer, model.cameraReady {
                 CameraPreviewView(renderer: renderer)
+                    .overlay(alignment: .top) {
+                        if model.shootingSettings.clippingPreviewEnabled { ClippingLegend() }
+                    }
             } else {
                 Text(model.renderer == nil ? "Metal недоступен" : "Камера недоступна")
                     .foregroundStyle(CameraUIStyle.Palette.secondary)

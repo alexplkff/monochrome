@@ -17,8 +17,6 @@ enum CameraUIStyle {
         static let warning = Color.orange
         /// Фон панели редактирования профиля и панели двойной экспозиции.
         static let panel = Color(white: 0.12)
-        /// Полупрозрачный фон меню профилей и регулятора EV.
-        static let controlBackground = Color.black.opacity(0.65)
         /// Фон подписи фиксации фокуса и экспозиции.
         static let focusBackground = Color.black.opacity(0.7)
         /// Цвет рамки фокуса и подписи AE/AF LOCK.
@@ -52,7 +50,7 @@ enum CameraUIStyle {
         static let queue = Font.system(size: 11, design: .monospaced)
         /// Шрифт коротких подсказок и счётчика повторов.
         static let caption = Font.system(size: 11)
-        /// Шрифт меню режима съёмки и номера кадра.
+        /// Шрифт номера кадра и кнопки «Жребий».
         static let captureMode = Font.system(size: 12, weight: .medium)
         /// Шрифт подписи импортирования и предупреждений в панели наложения.
         static let warning = Font.system(size: 12)
@@ -62,18 +60,12 @@ enum CameraUIStyle {
         static let body = Font.system(size: 13)
         /// Шрифт подписи «EV» и числового значения экспокоррекции.
         static let exposure = Font.system(size: 12, weight: .medium, design: .monospaced)
-        /// Шрифт текущего профиля в нижней полосе.
-        static let profile = Font.system(size: 15, weight: .semibold, design: .monospaced)
         /// Шрифт значения увеличения объектива.
         static let lens = Font.system(size: 17, weight: .semibold, design: .monospaced)
-        /// Шрифт стрелки меню режима.
-        static let modeChevron = Font.system(size: 9)
-        /// Шрифт стрелки меню профилей.
-        static let profileChevron = Font.system(size: 10, weight: .semibold)
         /// Шрифт стрелки меню объективов.
         static let lensChevron = Font.system(size: 9, weight: .semibold)
-        /// Шрифт иконки открытия редактора профиля.
-        static let editorIcon = Font.system(size: 24, weight: .light)
+        /// Шрифт иконки настроек камеры.
+        static let settingsIcon = Font.system(size: 24, weight: .light)
         /// Шрифт подписи AE/AF LOCK.
         static let focus = Font.system(size: 13, weight: .semibold, design: .monospaced)
         /// Шрифт числовых значений ISO и силы зерна.
@@ -91,17 +83,15 @@ enum CameraUIStyle {
     enum Camera {
         /// Отношение высоты видоискателя к его ширине в портретной ориентации.
         static let viewfinderHeightRatio: CGFloat = 4 / 3
-        /// Боковой отступ строки режима, профиля и полосы EV.
+        /// Боковой отступ элементов управления камеры.
         static let sideInset: CGFloat = 24
-        /// Боковой отступ нижнего ряда с кнопкой спуска.
-        static let shutterRowInset: CGFloat = 32
-        /// Высота строки режима и размер кнопок вспышки, импортирования и наложения.
+        /// Минимальная высота строки состояния съёмки.
         static let modeRowHeight: CGFloat = 40
-        /// Высота строки выбора профиля и статуса сохранения.
-        static let profileRowHeight: CGFloat = 44
+        /// Размер кнопок настроек и вспышки.
+        static let quickControlSize: CGFloat = 44
         /// Высота нижнего ряда со спуском и выбором объектива.
         static let shutterRowHeight: CGFloat = 104
-        /// Диаметр спуска, также размер областей кнопок редактора и объектива.
+        /// Диаметр спуска, также размер области кнопки объектива.
         static let buttonSize: CGFloat = 64
         /// Диаметр наружного кольца спуска.
         static let shutterRingSize: CGFloat = 76
@@ -109,23 +99,15 @@ enum CameraUIStyle {
         static let shutterRingWidth: CGFloat = 2
         /// Прозрачность кнопки спуска, когда она недоступна.
         static let disabledShutterOpacity = 0.5
-        /// Расстояние между элементами в строке режима.
+        /// Расстояние между элементами в строке состояния съёмки.
         static let modeSpacing: CGFloat = 12
-        /// Расстояние от иконки до надписи и стрелки режима.
-        static let modeLabelSpacing: CGFloat = 5
-        /// Расстояние от номера профиля до стрелки.
-        static let profileLabelSpacing: CGFloat = 6
         /// Расстояние от значения увеличения до стрелки.
         static let lensLabelSpacing: CGFloat = 3
         /// Минимальный масштаб подписи, когда вместо кратности показано название объектива.
         static let lensLabelMinimumScale: CGFloat = 0.7
-        /// Боковой внутренний отступ кнопки профиля.
-        static let profileHorizontalPadding: CGFloat = 14
-        /// Вертикальный внутренний отступ кнопки профиля.
-        static let profileVerticalPadding: CGFloat = 9
         /// Расстояние между подписью EV, регулятором и значением.
         static let exposureSpacing: CGFloat = 12
-        /// Ширина области для значения EV.
+        /// Ширина подписи и значения по краям полосы EV.
         static let exposureValueWidth: CGFloat = 42
         /// Боковой внутренний отступ полосы EV.
         static let exposureInnerInset: CGFloat = 16
@@ -133,7 +115,7 @@ enum CameraUIStyle {
         static let exposureHeight: CGFloat = 52
         /// Промежуток от полосы EV до нижнего ряда.
         static let exposureBottomInset: CGFloat = 10
-        /// Форма фона профиля, EV и AE/AF LOCK. Capsule скругляет края на половину высоты.
+        /// Форма фона полосы EV и AE/AF LOCK.
         static let pillShape = Capsule()
     }
 

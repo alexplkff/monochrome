@@ -788,7 +788,7 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         let repository = PresetRepository(url: url)
         let aa = ProfileShootingSettings(capturePriority: .balanced, grainPreviewEnabled: true,
                                          shutterDelayEnabled: true, shutterDelayMilliseconds: 210,
-                                         flashEnabled: true)
+                                         flashEnabled: true, clippingPreviewEnabled: true)
         repository.save(.initialAA, for: 0, shootingSettings: aa)
 
         let created = try XCTUnwrap(repository.create())
@@ -805,6 +805,50 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         reopened.save(.initialAA, for: 0)
         XCTAssertEqual(reopened.selected.shootingSettings, aa)
         XCTAssertEqual(reopened.create()?.shootingSettings, .initial)
+    }
+
+    func testShootingSettingsWithoutClippingKeyRetainSavedValues() throws {
+        let old = #"{"capturePriority":"balanced","grainPreviewEnabled":true,"shutterDelayEnabled":true,"shutterDelayMilliseconds":210,"flashEnabled":true}"#
+        let settings = try JSONDecoder().decode(ProfileShootingSettings.self, from: Data(old.utf8))
+        XCTAssertEqual(settings, ProfileShootingSettings(capturePriority: .balanced, grainPreviewEnabled: true,
+                                                         shutterDelayEnabled: true, shutterDelayMilliseconds: 210,
+                                                         flashEnabled: true, clippingPreviewEnabled: false))
+    }
+
+    func testClippingOverlayUsesToneAndLeavesMidtonesUntinted() {
+        let width = 96
+        let height = 24
+        let extent = CGRect(x: 0, y: 0, width: width, height: height)
+        let neutral = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5)).cropped(to: extent)
+        let dark = CIImage(color: CIColor(red: 0, green: 0, blue: 0))
+            .cropped(to: CGRect(x: 0, y: 0, width: 32, height: height))
+        let bright = CIImage(color: CIColor(red: 1, green: 1, blue: 1))
+            .cropped(to: CGRect(x: 64, y: 0, width: 32, height: height))
+        let tone = bright.composited(over: dark.composited(over: neutral))
+        let overlay = ViewfinderClipping.overlay(on: neutral, using: tone, stripeWidth: 4)
+        XCTAssertEqual(overlay.extent, extent)
+
+        let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+        let context = CIContext(options: [.workingColorSpace: sRGB, .outputColorSpace: sRGB])
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        rgba.withUnsafeMutableBytes { buffer in
+            context.render(overlay, toBitmap: buffer.baseAddress!, rowBytes: width * 4,
+                           bounds: extent, format: .RGBA8, colorSpace: sRGB)
+        }
+        func redAndBlue(at x: Int) -> [(red: Int, blue: Int)] {
+            let y = height / 2
+            return (x..<(x + 24)).map { column in
+                let i = (y * width + column) * 4
+                return (Int(rgba[i]), Int(rgba[i + 2]))
+            }
+        }
+        let shadows = redAndBlue(at: 4).map { $0.blue - $0.red }
+        let highlights = redAndBlue(at: 68).map { $0.red - $0.blue }
+        XCTAssertGreaterThan(shadows.max() ?? 0, 50)
+        XCTAssertGreaterThan(highlights.max() ?? 0, 70)
+        XCTAssertLessThan(shadows.min() ?? .max, 30)
+        XCTAssertLessThan(highlights.min() ?? .max, 30)
+        XCTAssertTrue(redAndBlue(at: 36).allSatisfy { $0.red == $0.blue && abs($0.red - 128) <= 1 })
     }
 
     func testLegacyGlobalSettingsTransferToAAWhenThereIsNoPresetFile() {

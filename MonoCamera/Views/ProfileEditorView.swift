@@ -58,6 +58,9 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
                         .toggleStyle(MonochromeToggleStyle())
                         .font(CameraUIStyle.Typography.body)
                     shutterDelayControls
+                    Toggle("Подсветка светов и теней", isOn: $model.shootingSettings.clippingPreviewEnabled)
+                        .toggleStyle(MonochromeToggleStyle())
+                        .font(CameraUIStyle.Typography.body)
                     if !model.draft.usesColorLUT {
                         FilmGrainControls(
                             settings: model.draft.grain,

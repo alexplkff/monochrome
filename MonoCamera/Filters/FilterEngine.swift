@@ -36,11 +36,19 @@ final class FilterEngine: @unchecked Sendable {
     func apply(_ image: CIImage, parameters: FilterParameters, compare: Bool = false,
                includesGrain: Bool = true, grainSeed: UInt32 = 713_021) -> CIImage {
         if compare { return image }
+        let toned = previewTone(to: image, parameters: parameters)
+        guard includesGrain else { return toned }
+        return previewGrain(to: toned, parameters: parameters, seed: grainSeed)
+    }
+
+    func previewTone(to image: CIImage, parameters: FilterParameters) -> CIImage {
         let source = (try? applyExternalLUT(to: image, adjustment: parameters.lut)) ?? image
-        let toned = applyProfileTone(to: source, parameters: parameters)
-        guard !parameters.usesColorLUT else { return toned }
-        guard includesGrain, parameters.grain.safeStrength > 0, supportsGrain else { return toned }
-        return (try? FilmGrainFilter.apply(to: toned, settings: parameters.grain, seed: grainSeed)) ?? toned
+        return applyProfileTone(to: source, parameters: parameters)
+    }
+
+    func previewGrain(to image: CIImage, parameters: FilterParameters, seed: UInt32 = 713_021) -> CIImage {
+        guard !parameters.usesColorLUT, parameters.grain.safeStrength > 0, supportsGrain else { return image }
+        return (try? FilmGrainFilter.apply(to: image, settings: parameters.grain, seed: seed)) ?? image
     }
 
     private func applyProfileTone(to image: CIImage, parameters: FilterParameters) -> CIImage {

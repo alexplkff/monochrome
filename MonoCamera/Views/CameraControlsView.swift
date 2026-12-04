@@ -1,16 +1,19 @@
 import AVKit
 import SwiftUI
-import PhotosUI
 
 struct CameraControlsView<Model: CameraScreenModel>: View {
+    private enum SettingsDestination {
+        case editor, doubleExposure, lutLibrary, privacy, rename(FilterPreset)
+    }
+
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var model: Model
-    @Binding var exposurePhoto: PhotosPickerItem?
     let isLoadingPhoto: Bool
     var onCameraControlAvailabilityChange: ((Bool) -> Void)? = nil
+    @State private var showsSettings = false
+    @State private var settingsDestination: SettingsDestination?
     @State private var profileToRename: FilterPreset?
     @State private var showsPrivacyPolicy = false
-    @State private var showsPhotoPicker = false
     @State private var showsLUTLibrary = false
     @State private var editingExposureBias: Float?
 
@@ -19,7 +22,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         model.canShutter && !isLoadingPhoto && editingExposureBias == nil
     }
     private var isMainCameraVisible: Bool {
-        !isLoadingPhoto && !showsPhotoPicker && !model.editorVisible && !model.exposureControlsVisible
+        !isLoadingPhoto && !showsSettings && settingsDestination == nil && !model.editorVisible && !model.exposureControlsVisible
             && !model.showsError && !showsPrivacyPolicy && !showsLUTLibrary && profileToRename == nil
     }
     private var cameraControlAvailable: Bool {
@@ -30,7 +33,6 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            captureModeControl
             if let message = model.rawStatusMessage {
                 Text(message)
                     .font(CameraUIStyle.Typography.caption)
@@ -38,44 +40,28 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, CameraUIStyle.Camera.sideInset)
             }
-            HStack {
-                if !usingDrawSettings { profileMenu }
-                if model.drawEnabled { drawButton }
-                Spacer()
-                if !usingDrawSettings && !model.exposureFailures.isEmpty {
-                    Button("Повторить: \(model.exposureFailures.count)") { model.exposureControlsVisible = true }
-                        .font(CameraUIStyle.Typography.caption)
-                        .foregroundStyle(CameraUIStyle.Palette.warning)
-                }
-                if model.isWaitingForShutter {
-                    Text("Задержка спуска")
-                        .font(CameraUIStyle.Typography.queue)
-                        .foregroundStyle(CameraUIStyle.Palette.secondary)
-                } else if model.pendingPhotoCount > 0 {
-                    Text(model.isSaveQueueFull ? "Очередь заполнена" : "Сохранение: \(model.pendingPhotoCount)")
-                        .font(CameraUIStyle.Typography.queue)
-                        .foregroundStyle(CameraUIStyle.Palette.secondary)
-                }
-            }
-            .padding(.horizontal, CameraUIStyle.Camera.sideInset)
-            .frame(height: CameraUIStyle.Camera.profileRowHeight)
+            captureStatus
             if usingDrawSettings { drawSettings }
             exposureControl
-            HStack {
-                Button { model.toggleEditor() } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(CameraUIStyle.Typography.editorIcon)
-                        .frame(width: CameraUIStyle.Camera.buttonSize, height: CameraUIStyle.Camera.buttonSize)
+            HStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    Button { showsSettings = true } label: {
+                        Image(systemName: "gearshape")
+                            .font(CameraUIStyle.Typography.settingsIcon)
+                            .frame(width: CameraUIStyle.Camera.quickControlSize, height: CameraUIStyle.Camera.quickControlSize)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Настройки камеры")
+                    .accessibilityIdentifier("cameraSettings")
+                    flashControl
                 }
-                .disabled(usingDrawSettings)
-                .opacity(usingDrawSettings ? CameraUIStyle.Camera.disabledShutterOpacity : 1)
-                .accessibilityLabel("Редактор профиля")
-                Spacer()
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Button { model.shutter() } label: {
                     Circle().fill(CameraUIStyle.Palette.foreground)
                         .frame(width: CameraUIStyle.Camera.buttonSize, height: CameraUIStyle.Camera.buttonSize)
                         .overlay(Circle().stroke(CameraUIStyle.Palette.foreground, lineWidth: CameraUIStyle.Camera.shutterRingWidth)
                             .frame(width: CameraUIStyle.Camera.shutterRingSize, height: CameraUIStyle.Camera.shutterRingSize))
+                        .frame(width: CameraUIStyle.Camera.shutterRingSize, height: CameraUIStyle.Camera.shutterRingSize)
                 }
                 .disabled(!shutterAvailable)
                 .opacity(shutterAvailable ? 1 : CameraUIStyle.Camera.disabledShutterOpacity)
@@ -84,12 +70,17 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                     VolumeButtonShutter(isEnabled: shutterAvailable && isMainCameraVisible,
                                         shutter: model.shutter)
                 }
-                Spacer()
                 cameraMenu
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .foregroundStyle(CameraUIStyle.Palette.foreground)
-            .padding(.horizontal, CameraUIStyle.Camera.shutterRowInset)
+            .padding(.horizontal, CameraUIStyle.Camera.sideInset)
             .frame(height: CameraUIStyle.Camera.shutterRowHeight)
+        }
+        .sheet(isPresented: $showsSettings, onDismiss: presentSettingsDestination) {
+            settingsPanel
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .sheet(item: $profileToRename) { preset in
             ProfileNameEditor(name: preset.name ?? "") { name in
@@ -109,63 +100,142 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         .onDisappear { onCameraControlAvailabilityChange?(false) }
     }
     
-    private var captureModeControl: some View {
-        HStack(spacing: CameraUIStyle.Camera.modeSpacing) {
-            Menu {
-                if !usingDrawSettings {
-                    Button("Обычная съёмка", systemImage: "camera") { model.setExposureEnabled(false) }
-                    Button("Двойная экспозиция", systemImage: "square.on.square") { model.setExposureEnabled(true) }
+    @ViewBuilder private var captureStatus: some View {
+        let showsFrameNumber = model.exposureEnabled && !usingDrawSettings
+        let hasFailures = !usingDrawSettings && !model.exposureFailures.isEmpty
+        if showsFrameNumber || hasFailures || model.drawEnabled || model.isWaitingForShutter
+            || model.pendingPhotoCount > 0 || isLoadingPhoto || model.isPreparingExposure {
+            HStack(spacing: CameraUIStyle.Camera.modeSpacing) {
+                if showsFrameNumber {
+                    Text(model.hasExposureFirst ? "Кадр 2/2" : "Кадр 1/2")
+                        .foregroundStyle(CameraUIStyle.Palette.frameCounter)
                 }
-                Section("Настройки камеры") {
-                    Button("Библиотека LUT", systemImage: "square.stack") { showsLUTLibrary = true }
-                    Toggle("RAW", isOn: Binding(get: { model.rawEnabled }, set: model.setRawEnabled))
-                    Toggle("Жребий", isOn: Binding(get: { model.drawEnabled }, set: model.setDrawEnabled))
-                        .disabled(model.isApplyingDraw || model.isCapturing || editingExposureBias != nil)
+                if model.drawEnabled { drawButton }
+                Spacer(minLength: 0)
+                if isLoadingPhoto || model.isPreparingExposure { ProgressView().tint(CameraUIStyle.Palette.foreground) }
+                if hasFailures {
+                    Button("Повторить: \(model.exposureFailures.count)") { model.exposureControlsVisible = true }
+                        .font(CameraUIStyle.Typography.caption)
+                        .foregroundStyle(CameraUIStyle.Palette.warning)
                 }
-            } label: {
-                HStack(spacing: CameraUIStyle.Camera.modeLabelSpacing) {
-                    if usingDrawSettings {
-                        Image(systemName: "dice")
-                        Text("Жребий")
-                    } else {
-                        Image(systemName: model.exposureEnabled ? "square.on.square" : "camera")
-                        Text(model.exposureEnabled ? "Двойная" : "Фото")
-                    }
-                    Image(systemName: "chevron.down").font(CameraUIStyle.Typography.modeChevron)
+                if model.isWaitingForShutter {
+                    Text("Задержка спуска")
+                        .font(CameraUIStyle.Typography.queue)
+                        .foregroundStyle(CameraUIStyle.Palette.secondary)
+                } else if model.pendingPhotoCount > 0 {
+                    Text(model.isSaveQueueFull ? "Очередь заполнена" : "Сохранение: \(model.pendingPhotoCount)")
+                        .font(CameraUIStyle.Typography.queue)
+                        .foregroundStyle(CameraUIStyle.Palette.secondary)
                 }
             }
-            .disabled(model.isCapturing || model.isPreparingExposure || isLoadingPhoto)
-            .accessibilityIdentifier("captureModeMenu")
-            Spacer(minLength: 0)
-            
-            
-            if model.exposureEnabled && !usingDrawSettings {
-                Text(model.hasExposureFirst ? "Кадр 2/2" : "Кадр 1/2")
-                    .foregroundStyle(CameraUIStyle.Palette.frameCounter)
-                if !model.hasExposureFirst {
-                    Group {
-                        if let chooseSample = model.samplePhotoAction {
-                            Button(action: chooseSample) { photoIcon }
-                        } else {
-                            Button { showsPhotoPicker = true } label: { photoIcon }
-                                .photosPicker(isPresented: $showsPhotoPicker, selection: $exposurePhoto, matching: .images)
+            .font(CameraUIStyle.Typography.captureMode)
+            .foregroundStyle(CameraUIStyle.Palette.foreground)
+            .padding(.horizontal, CameraUIStyle.Camera.sideInset)
+            .frame(minHeight: CameraUIStyle.Camera.modeRowHeight)
+        }
+    }
+
+    private var settingsPanel: some View {
+        NavigationStack {
+            List {
+                Section {
+                    NavigationLink {
+                        modeSettings
+                    } label: {
+                        LabeledContent {
+                            Text(usingDrawSettings ? "Жребий" : model.exposureEnabled ? "Двойная" : "Фото")
+                        } label: {
+                            Label("Режим съёмки", systemImage: "camera")
                         }
                     }
-                    .accessibilityLabel("Первый кадр из Фото")
+                    .accessibilityIdentifier("captureModeMenu")
+                    NavigationLink {
+                        profileSettings
+                    } label: {
+                        LabeledContent {
+                            Text(model.selectedProfileLabel)
+                        } label: {
+                            Label("Профиль", systemImage: "square.stack")
+                        }
+                    }
+                    .disabled(usingDrawSettings)
+                    Button("Редактор профиля", systemImage: "slider.horizontal.3") { openFromSettings(.editor) }
+                        .disabled(usingDrawSettings)
+                }
+                Section {
+                    NavigationLink {
+                        shootingPreferences
+                    } label: {
+                        Label("Настройки съёмки", systemImage: "slider.horizontal.2.square")
+                    }
+                    Button("Библиотека LUT", systemImage: "books.vertical") { openFromSettings(.lutLibrary) }
+                }
+            }
+            .navigationTitle("Настройки")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showsSettings = false } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Закрыть настройки")
+                }
+            }
+        }
+        .tint(CameraUIStyle.Palette.foreground)
+        .preferredColorScheme(.dark)
+    }
+
+    private var modeSettings: some View {
+        List {
+            Picker("Режим съёмки", selection: Binding(get: { model.exposureEnabled }, set: model.setExposureEnabled)) {
+                Text("Фото").tag(false)
+                Text("Двойная экспозиция").tag(true)
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+            .disabled(usingDrawSettings || model.isCapturing || model.isPreparingExposure || isLoadingPhoto)
+            if model.exposureEnabled && !usingDrawSettings {
+                Section {
+                    Button("Настройки наложения", systemImage: "circle.lefthalf.filled") {
+                        openFromSettings(.doubleExposure)
+                    }
                     .disabled(model.isCapturing || model.isPreparingExposure || isLoadingPhoto)
                 }
-                Button { model.exposureControlsVisible = true } label: {
-                    Image(systemName: "circle.lefthalf.filled").frame(width: CameraUIStyle.Camera.modeRowHeight, height: CameraUIStyle.Camera.modeRowHeight)
-                }
-                .accessibilityLabel("Настроить двойную экспозицию")
             }
-            if isLoadingPhoto || model.isPreparingExposure { ProgressView().tint(CameraUIStyle.Palette.foreground) }
-            if !usingDrawSettings { flashControl }
         }
-        .font(CameraUIStyle.Typography.captureMode)
-        .foregroundStyle(CameraUIStyle.Palette.foreground)
-        .padding(.horizontal, CameraUIStyle.Camera.sideInset)
-        .frame(height: CameraUIStyle.Camera.modeRowHeight)
+        .navigationTitle("Режим съёмки")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var shootingPreferences: some View {
+        List {
+            Section {
+                Toggle("RAW", isOn: Binding(get: { model.rawEnabled }, set: model.setRawEnabled))
+                Toggle("Жребий", isOn: Binding(get: { model.drawEnabled }, set: model.setDrawEnabled))
+                    .disabled(model.isApplyingDraw || model.isCapturing || editingExposureBias != nil)
+            }
+            Section {
+                Button("Политика конфиденциальности", systemImage: "hand.raised") { openFromSettings(.privacy) }
+            }
+        }
+        .navigationTitle("Настройки съёмки")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func openFromSettings(_ destination: SettingsDestination) {
+        settingsDestination = destination
+        showsSettings = false
+    }
+
+    private func presentSettingsDestination() {
+        switch settingsDestination {
+        case .editor: model.toggleEditor()
+        case .doubleExposure: model.exposureControlsVisible = true
+        case .lutLibrary: showsLUTLibrary = true
+        case .privacy: showsPrivacyPolicy = true
+        case .rename(let preset): profileToRename = preset
+        case nil: break
+        }
+        settingsDestination = nil
     }
 
     private var drawButton: some View {
@@ -180,8 +250,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         return Button(action: model.rollDraw) {
             Label(actionTitle, systemImage: "dice")
                 .font(CameraUIStyle.Typography.captureMode)
-                .padding(.horizontal, CameraUIStyle.Camera.profileHorizontalPadding)
-                .frame(minHeight: CameraUIStyle.Camera.profileRowHeight)
+                .frame(minHeight: CameraUIStyle.Camera.quickControlSize)
                 .contentShape(Rectangle())
         }
         .foregroundStyle(enabled ? CameraUIStyle.Palette.foreground : CameraUIStyle.Palette.secondary)
@@ -209,45 +278,54 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     }
 
     private var flashControl: some View {
-        let enabled = model.flashSupported && model.shootingSettings.flashEnabled
+        let enabled = !usingDrawSettings && model.flashSupported && model.shootingSettings.flashEnabled
         return Button { model.toggleFlash() } label: {
             Image(systemName: enabled ? "bolt.fill" : "bolt.slash")
                 .foregroundStyle(enabled ? CameraUIStyle.Palette.flash : CameraUIStyle.Palette.foreground)
-                .frame(width: CameraUIStyle.Camera.modeRowHeight, height: CameraUIStyle.Camera.modeRowHeight)
+                .frame(width: CameraUIStyle.Camera.quickControlSize, height: CameraUIStyle.Camera.quickControlSize)
                 .contentShape(Rectangle())
         }
-        .disabled(!model.flashSupported || !model.cameraReady || model.isCapturing || model.isSwitchingLens)
+        .disabled(usingDrawSettings || !model.flashSupported || !model.cameraReady || model.isCapturing || model.isSwitchingLens)
+        .opacity(usingDrawSettings ? CameraUIStyle.Camera.disabledShutterOpacity : 1)
         .accessibilityLabel("Вспышка")
-        .accessibilityValue(model.flashSupported ? (enabled ? "Включена" : "Выключена") : "Недоступна")
+        .accessibilityValue(model.flashSupported && !usingDrawSettings ? (enabled ? "Включена" : "Выключена") : "Недоступна")
     }
 
-    private var photoIcon: some View {
-        Image(systemName: "photo")
-            .frame(width: CameraUIStyle.Camera.modeRowHeight, height: CameraUIStyle.Camera.modeRowHeight)
-    }
-
-    private var profileMenu: some View {
-        let userProfiles = model.presets.filter { $0.number != 0 }
-        return Menu {
-            ForEach(model.presets) { preset in
-                Button { model.select(preset.number) } label: {
-                    if model.selectedNumber == preset.number {
-                        Label(profileMenuLabel(for: preset), systemImage: "checkmark")
-                    } else {
-                        Text(profileMenuLabel(for: preset))
+    private var profileSettings: some View {
+        List {
+            Section {
+                ForEach(model.presets) { preset in
+                    Button { model.select(preset.number) } label: {
+                        HStack {
+                            Text(profileMenuLabel(for: preset))
+                            Spacer()
+                            if model.selectedNumber == preset.number { Image(systemName: "checkmark") }
+                        }
                     }
+                    .accessibilityAddTraits(model.selectedNumber == preset.number ? .isSelected : [])
                 }
             }
-            Divider()
+            Section {
+                NavigationLink("Управление профилями") { profileManagement }
+            }
+        }
+        .navigationTitle("Профиль")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var profileManagement: some View {
+        let userProfiles = model.presets.filter { $0.number != 0 }
+        return List {
             if model.presets.count < 9 {
                 Button("Создать профиль", systemImage: "plus") { model.createPreset() }
-                Menu("Изменить номер") {
-                    ForEach(userProfiles) { preset in
-                        Menu(profileMenuLabel(for: preset)) {
-                            ForEach((1...8).filter { candidate in
-                                !model.presets.contains(where: { $0.number == candidate })
-                            }, id: \.self) { number in
-                                Button(String(number)) { model.rename(preset.number, to: number) }
+                if !userProfiles.isEmpty {
+                    let availableNumbers = (1...8).filter { number in !model.presets.contains { $0.number == number } }
+                    Menu("Изменить номер") {
+                        ForEach(userProfiles) { preset in
+                            Menu(profileMenuLabel(for: preset)) {
+                                ForEach(availableNumbers, id: \.self) { number in
+                                    Button(String(number)) { model.rename(preset.number, to: number) }
+                                }
                             }
                         }
                     }
@@ -256,7 +334,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             if !userProfiles.isEmpty {
                 Menu("Переименовать профиль") {
                     ForEach(userProfiles) { preset in
-                        Button(profileMenuLabel(for: preset)) { profileToRename = preset }
+                        Button(profileMenuLabel(for: preset)) { openFromSettings(.rename(preset)) }
                     }
                 }
                 Menu("Удалить профиль") {
@@ -267,23 +345,9 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                     }
                 }
             }
-            Divider()
-            Button("Политика конфиденциальности", systemImage: "hand.raised") {
-                showsPrivacyPolicy = true
-            }
-        } label: {
-            HStack(spacing: CameraUIStyle.Camera.profileLabelSpacing) {
-                Text(model.selectedProfileLabel)
-                Image(systemName: "chevron.down").font(CameraUIStyle.Typography.profileChevron)
-            }
-            .font(CameraUIStyle.Typography.profile)
-            .foregroundStyle(CameraUIStyle.Palette.foreground)
-            .padding(.horizontal, CameraUIStyle.Camera.profileHorizontalPadding)
-            .padding(.vertical, CameraUIStyle.Camera.profileVerticalPadding)
-            .background(CameraUIStyle.Palette.controlBackground, in: CameraUIStyle.Camera.pillShape)
         }
-        .accessibilityLabel("Выбрать профиль")
-        .accessibilityValue(model.selectedProfileLabel)
+        .navigationTitle("Управление профилями")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func profileMenuLabel(for preset: FilterPreset) -> String {
@@ -306,6 +370,8 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         })
         return HStack(spacing: CameraUIStyle.Camera.exposureSpacing) {
             Text("EV")
+                .frame(width: CameraUIStyle.Camera.exposureValueWidth, alignment: .leading)
+                .accessibilityHidden(true)
             Slider(value: bias, in: sliderRange, onEditingChanged: editExposure)
                 .tint(CameraUIStyle.Palette.foreground)
                 .disabled(!model.canAdjustExposure)
@@ -317,7 +383,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         .foregroundStyle(CameraUIStyle.Palette.foreground)
         .padding(.horizontal, CameraUIStyle.Camera.exposureInnerInset)
         .frame(height: CameraUIStyle.Camera.exposureHeight)
-        .background(CameraUIStyle.Palette.controlBackground, in: CameraUIStyle.Camera.pillShape)
+        .background(CameraUIStyle.Palette.panel, in: CameraUIStyle.Camera.pillShape)
         .padding(.horizontal, CameraUIStyle.Camera.sideInset)
         .padding(.bottom, CameraUIStyle.Camera.exposureBottomInset)
         .onChange(of: model.canAdjustExposure) { _, available in
@@ -442,8 +508,7 @@ private struct ProfileNameEditor: View {
 
 #if DEBUG
 #Preview("Панель камеры") {
-    CameraControlsView(model: CameraDesignModel(scene: .doubleExposure),
-                       exposurePhoto: .constant(nil), isLoadingPhoto: false)
+    CameraControlsView(model: CameraDesignModel(scene: .doubleExposure), isLoadingPhoto: false)
         .background(CameraUIStyle.Palette.background)
         .preferredColorScheme(.dark)
 }
