@@ -31,6 +31,13 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     var body: some View {
         VStack(spacing: 0) {
             captureModeControl
+            if let message = model.rawStatusMessage {
+                Text(message)
+                    .font(CameraUIStyle.Typography.caption)
+                    .foregroundStyle(CameraUIStyle.Palette.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, CameraUIStyle.Camera.sideInset)
+            }
             HStack {
                 if !usingDrawSettings { profileMenu }
                 if model.drawEnabled { drawButton }
@@ -111,6 +118,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                 }
                 Section("Настройки камеры") {
                     Button("Библиотека LUT", systemImage: "square.stack") { showsLUTLibrary = true }
+                    Toggle("RAW", isOn: Binding(get: { model.rawEnabled }, set: model.setRawEnabled))
                     Toggle("Жребий", isOn: Binding(get: { model.drawEnabled }, set: model.setDrawEnabled))
                         .disabled(model.isApplyingDraw || model.isCapturing || editingExposureBias != nil)
                 }

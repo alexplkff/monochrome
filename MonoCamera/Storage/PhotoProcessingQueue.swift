@@ -2,18 +2,21 @@ import Foundation
 
 struct PhotoProcessingJob: Sendable {
     let original: Data
+    let rawDNG: Data?
     let parameters: FilterParameters
     let grainSeed: UInt32
     let exposure: ExposureJob?
 
-    init(original: Data, parameters: FilterParameters, grainSeed: UInt32 = UInt32.random(in: 0...0x00FF_FFFF),
+    init(original: Data, parameters: FilterParameters, rawDNG: Data? = nil,
+         grainSeed: UInt32 = UInt32.random(in: 0...0x00FF_FFFF),
          exposure: ExposureJob? = nil) {
         self.original = original
+        self.rawDNG = rawDNG
         self.parameters = parameters
         self.grainSeed = grainSeed
         self.exposure = exposure
     }
-    var bufferedBytes: Int { original.count + (exposure?.bufferedBytes ?? 0) }
+    var bufferedBytes: Int { original.count + (rawDNG?.count ?? 0) + (exposure?.bufferedBytes ?? 0) }
 }
 
 enum PhotoProcessingOutcome: Sendable {
@@ -21,7 +24,7 @@ enum PhotoProcessingOutcome: Sendable {
     case failed(CameraError)
 }
 
-// Only compressed originals wait in this queue. One worker decodes, renders and saves
+// Only encoded photo data waits in this queue. One worker decodes, renders and saves
 // one photo at a time, so a burst never creates several full-size bitmap pipelines.
 @MainActor
 final class PhotoProcessingQueue {
@@ -76,8 +79,8 @@ final class PhotoProcessingQueue {
         publishState()
     }
 
-    func finishCapture(_ id: UUID, original: Data, parameters: FilterParameters) {
-        finishCapture(id, job: PhotoProcessingJob(original: original, parameters: parameters))
+    func finishCapture(_ id: UUID, original: Data, parameters: FilterParameters, rawDNG: Data? = nil) {
+        finishCapture(id, job: PhotoProcessingJob(original: original, parameters: parameters, rawDNG: rawDNG))
     }
 
     func finishCapture(_ id: UUID, job: PhotoProcessingJob) {

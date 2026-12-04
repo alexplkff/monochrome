@@ -5,6 +5,8 @@ import CoreImage
 
 @MainActor
 final class CameraViewModel: ObservableObject {
+    private static let rawPreferenceKey = "camera.rawEnabled"
+
     @Published private(set) var presets: [FilterPreset]
     @Published private(set) var availableLUTs: [CubeLUTReference]
     @Published private(set) var selectedNumber: Int
@@ -22,6 +24,8 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var isSaveQueueFull = false
     @Published private(set) var cameraReady = false
     @Published private(set) var flashSupported = false
+    @Published private(set) var rawEnabled: Bool
+    @Published private var rawSupported = false
     @Published private var autoExposureBias: Float = 0
     @Published private var autoExposureRange = CameraController.preferredExposureRange
     @Published private(set) var availableLenses: [CameraLensOption] = [.wide]
@@ -80,6 +84,15 @@ final class CameraViewModel: ObservableObject {
             && (drawRound == nil || !isCapturing) && exposureRange.lowerBound < exposureRange.upperBound
     }
     private var usesDoubleExposure: Bool { exposureEnabled && drawRound == nil }
+    private var captureParameters: FilterParameters { drawRound?.draw.parameters ?? draft }
+    private var usesRAW: Bool { rawEnabled && !usesDoubleExposure && !captureParameters.usesColorLUT }
+
+    var rawStatusMessage: String? {
+        guard rawEnabled else { return nil }
+        if !usesRAW { return "RAW приостановлен" }
+        if cameraReady && !isSwitchingLens && !rawSupported { return "RAW недоступен" }
+        return nil
+    }
 
     let renderer: MetalPreviewRenderer?
     private let controller: CameraController?
@@ -103,6 +116,7 @@ final class CameraViewModel: ObservableObject {
     var canShutter: Bool {
         cameraReady && !isCapturing && !isSwitchingLens && !isSaveQueueFull && !isPreparingExposure
         && !isApplyingDraw && !needsDrawExposureRestore
+        && (!usesRAW || rawSupported)
         && (!usesDoubleExposure || (hasExposureFirst ? exposureFirst != nil : exposureStoredCount < 3))
     }
 
@@ -113,6 +127,7 @@ final class CameraViewModel: ObservableObject {
 
     init() {
         let defaults = UserDefaults.standard
+        self.rawEnabled = defaults.bool(forKey: Self.rawPreferenceKey)
         self.drawEnabled = defaults.bool(forKey: "camera.drawEnabled")
         self.unfinishedDraw = defaults.data(forKey: "camera.unfinishedDraw").flatMap {
             try? JSONDecoder().decode(CameraDrawRound.self, from: $0)
@@ -161,6 +176,9 @@ final class CameraViewModel: ObservableObject {
         }
         self.controller?.onFlashSupportChange = { [weak self] supported in
             self?.flashSupported = supported
+        }
+        self.controller?.onRawSupportChange = { [weak self] supported in
+            self?.rawSupported = supported
         }
         self.controller?.onDrawExposureLimits = { [weak self] limits in
             self?.drawExposureLimits = limits
@@ -352,6 +370,12 @@ final class CameraViewModel: ObservableObject {
         } else {
             controller?.setExposureBias(autoExposureBias)
         }
+    }
+
+    func setRawEnabled(_ enabled: Bool) {
+        guard enabled != rawEnabled, !isCapturing else { return }
+        rawEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.rawPreferenceKey)
     }
 
     func setDrawEnabled(_ enabled: Bool) {
@@ -670,25 +694,28 @@ final class CameraViewModel: ObservableObject {
 
     func shutter() {
         guard canShutter, let controller, let reservation = photoQueue.beginCapture() else { return }
-        let snapshot = drawRound?.draw.parameters ?? draft
+        let snapshot = captureParameters
         let shooting = shootingSettings
         let usesFlash = drawRound == nil && flashSupported && shooting.flashEnabled
         let usingExposure = usesDoubleExposure
+        let includeRAW = usesRAW
         let firstCapture = !hasExposureFirst
         let settings = exposureSettings
-        let finishCapture: (Result<Data, Error>) -> Void = { [weak self] result in
+        let finishCapture: (Result<CameraController.CapturedPhoto, Error>) -> Void = { [weak self] result in
             guard let self else { return }
             switch result {
             case .failure(let error):
                 self.photoQueue.cancelCapture(reservation)
                 self.show(error)
-            case .success(let original):
+            case .success(let photo):
+                let original = photo.processed
                 if self.drawRound?.hasCaptured == false {
                     self.drawRound?.recordCapture()
                     self.unfinishedDraw = nil
                 }
                 guard usingExposure else {
-                    self.photoQueue.finishCapture(reservation, original: original, parameters: snapshot)
+                    self.photoQueue.finishCapture(reservation, original: original, parameters: snapshot,
+                                                  rawDNG: photo.rawDNG)
                     return
                 }
                 self.isPreparingExposure = true
@@ -721,7 +748,7 @@ final class CameraViewModel: ObservableObject {
         let takePhoto = { [weak self] in
             guard let self else { return }
             self.updatePhotoOrientation()
-            controller.capture(priority: shooting.capturePriority, flashEnabled: usesFlash,
+            controller.capture(priority: shooting.capturePriority, flashEnabled: usesFlash, includeRAW: includeRAW,
                                rotationAngle: self.photoRotationAngle, completion: finishCapture)
         }
         guard shooting.shutterDelayEnabled else {

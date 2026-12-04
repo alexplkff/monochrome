@@ -32,6 +32,13 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
             .padding(.horizontal, CameraUIStyle.Editor.sideInset)
             .padding(.top, CameraUIStyle.Editor.profileTopInset)
             .padding(.bottom, CameraUIStyle.Editor.profileHeaderBottomInset)
+            if let message = model.rawStatusMessage {
+                Text(message)
+                    .font(CameraUIStyle.Typography.caption)
+                    .foregroundStyle(CameraUIStyle.Palette.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, CameraUIStyle.Editor.sideInset)
+            }
             ScrollView {
                 VStack(spacing: CameraUIStyle.Editor.profileSpacing) {
                     HStack {

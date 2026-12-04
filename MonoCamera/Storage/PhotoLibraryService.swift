@@ -3,6 +3,11 @@ import Foundation
 import UniformTypeIdentifiers
 
 enum PhotoLibraryService {
+    private static let dngType: UTType = {
+        if #available(iOS 18, macOS 15, *) { return .dng }
+        return UTType(importedAs: "com.adobe.raw-image", conformingTo: .image)
+    }()
+
     static func process(_ job: PhotoProcessingJob, engine: FilterEngine,
                         exposureStore: DoubleExposureStore? = nil) async -> PhotoProcessingOutcome {
         if let exposure = job.exposure, let exposureStore {
@@ -32,9 +37,14 @@ enum PhotoLibraryService {
             guard let rendered else { return .failed(.photoProcessingFailed) }
             return await save(rendered, .jpeg) ? .saved : .failed(.saveFailed)
         }
-        let originalType: UTType = job.original.starts(with: [0xFF, 0xD8]) ? .jpeg : .heic
         // Separate changes retain the successful asset if its partner fails.
-        let savedOriginal = await save(job.original, originalType)
+        let savedOriginal: Bool
+        if let rawDNG = job.rawDNG {
+            savedOriginal = await save(rawDNG, dngType)
+        } else {
+            let originalType: UTType = job.original.starts(with: [0xFF, 0xD8]) ? .jpeg : .heic
+            savedOriginal = await save(job.original, originalType)
+        }
         let savedResult: Bool
         if let rendered { savedResult = await save(rendered, .jpeg) }
         else { savedResult = false }
@@ -59,6 +69,7 @@ enum PhotoLibraryService {
                 let request = PHAssetCreationRequest.forAsset()
                 let options = PHAssetResourceCreationOptions()
                 options.uniformTypeIdentifier = type.identifier
+                if type == dngType { options.originalFilename = "\(UUID().uuidString).dng" }
                 request.addResource(with: .photo, data: data, options: options)
             } completionHandler: { success, _ in
                 continuation.resume(returning: success)

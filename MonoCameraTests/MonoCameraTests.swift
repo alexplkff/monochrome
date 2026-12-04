@@ -239,7 +239,7 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         settings.grain.strength = 75
         let preview = pixels(engine.apply(source, parameters: settings), engine: engine)
         XCTAssertGreaterThan(Int(preview[2]) - Int(preview[0]), 140)
-        let saver = LUTPhotoSaveProbe()
+        let saver = PhotoSaveProbe()
         let job = PhotoProcessingJob(original: original, parameters: settings)
         let result = await PhotoLibraryService.saveSingle(job, engine: engine, save: { await saver.save($0, type: $1) })
         guard case .saved = result else { return XCTFail("Expected the color JPEG to be saved") }
@@ -257,6 +257,36 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(samples[5], 0, accuracy: 0.001)
         XCTAssertEqual(samples[6], 1, accuracy: 0.001)
         XCTAssertEqual(samples[7], 1, accuracy: 0.001)
+    }
+
+    func testRAWPairSavesOriginalDNGAndRenderedJPEGSeparately() async throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal unavailable") }
+        let engine = FilterEngine(metalDevice: device)
+        let source = CIImage(color: CIColor(red: 0.9, green: 0.25, blue: 0.1))
+            .cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+        let processed = try XCTUnwrap(engine.context.jpegRepresentation(of: source, colorSpace: engine.colorSpace))
+        // PhotoKit is stubbed. The save path should pass the RAW bytes through without decoding them.
+        let rawDNG = Data([0x49, 0x49, 0x2A, 0, 1, 2, 3])
+        let job = PhotoProcessingJob(original: processed, parameters: .initialAA, rawDNG: rawDNG)
+        let dngIdentifier = "com.adobe.raw-image"
+        let rejectedTypes: [String?] = [nil, dngIdentifier, UTType.jpeg.identifier]
+        for rejectedType in rejectedTypes {
+            let saver = PhotoSaveProbe()
+            let result = await PhotoLibraryService.saveSingle(job, engine: engine, save: { data, type in
+                _ = await saver.save(data, type: type)
+                return type.identifier != rejectedType
+            })
+            guard case .saved = result else { return XCTFail("Expected at least one photo to be saved") }
+            let writes = await saver.writes
+            XCTAssertEqual(writes.map(\.type.identifier), [dngIdentifier, UTType.jpeg.identifier])
+            XCTAssertEqual(writes.first?.data, rawDNG)
+            let jpeg = try XCTUnwrap(writes.last?.data)
+            XCTAssertNotEqual(jpeg, processed)
+            let rendered = try XCTUnwrap(CIImage(data: jpeg))
+            let pixel = pixels(rendered, engine: engine)
+            XCTAssertLessThanOrEqual(abs(Int(pixel[0]) - Int(pixel[1])), 2)
+            XCTAssertLessThanOrEqual(abs(Int(pixel[1]) - Int(pixel[2])), 2)
+        }
     }
 
     private func testCube(swapsRedAndBlue: Bool) -> Data {
@@ -691,7 +721,8 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         let reservation = try XCTUnwrap(queue.beginCapture())
         let drained = expectation(description: "Large photo saved without dropping it")
         queue.onStateChange = { state in if state.pendingCount == 0 { drained.fulfill() } }
-        queue.finishCapture(reservation, original: Data(repeating: 1, count: 5), parameters: .initialAA)
+        queue.finishCapture(reservation, original: Data(repeating: 1, count: 3), parameters: .initialAA,
+                            rawDNG: Data(repeating: 2, count: 2))
         XCTAssertFalse(queue.state.canCapture)
         XCTAssertEqual(queue.state.bufferedBytes, 5)
         await processor.waitUntilStarted(1)
@@ -921,7 +952,7 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
     }
 }
 
-private actor LUTPhotoSaveProbe {
+private actor PhotoSaveProbe {
     private(set) var writes: [(data: Data, type: UTType)] = []
 
     func save(_ data: Data, type: UTType) -> Bool {

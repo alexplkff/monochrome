@@ -45,6 +45,7 @@ enum CameraError: LocalizedError, Sendable {
     case permissionDenied
     case unavailable
     case flashUnavailable
+    case rawUnavailable
     case configurationFailed
     case invalidPhoto
     case photoProcessingFailed
@@ -58,6 +59,7 @@ enum CameraError: LocalizedError, Sendable {
         case .permissionDenied: "Разрешите доступ к камере в настройках iPhone."
         case .unavailable: "Камера сейчас недоступна."
         case .flashUnavailable: "Вспышка сейчас недоступна. Выключите её или попробуйте позже."
+        case .rawUnavailable: "RAW недоступен. Выберите другой объектив или зум либо выключите RAW."
         case .configurationFailed: "Не удалось настроить камеру."
         case .invalidPhoto, .photoProcessingFailed: "Не удалось обработать снимок."
         case .libraryPermissionDenied: "Разрешите добавление фото в медиатеку."

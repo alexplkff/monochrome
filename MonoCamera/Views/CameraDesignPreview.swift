@@ -40,11 +40,17 @@ final class CameraDesignModel: CameraScreenModel {
     @Published private(set) var focusPoint: CGPoint?
     @Published private(set) var focusLocked = false
     @Published private(set) var drawEnabled = false
+    @Published private(set) var rawEnabled = false
     @Published private var drawRound: CameraDrawRound?
     private var unfinishedDraw: CameraDrawRound?
     private let drawExposureLimits = DrawExposureLimits(minSeconds: 1 / 8000, maxSeconds: 1,
                                                         minISO: 50, maxISO: 1600)
     var drawSummary: String? { drawRound?.adjustedDraw(using: drawExposureLimits).summary }
+    var rawStatusMessage: String? {
+        let usesDoubleExposure = exposureEnabled && drawRound == nil
+        let parameters = drawRound?.draw.parameters ?? draft
+        return rawEnabled && (usesDoubleExposure || parameters.usesColorLUT) ? "RAW приостановлен" : nil
+    }
     var canResumeDraw: Bool { drawRound == nil && unfinishedDraw != nil }
     var canRollDraw: Bool { drawEnabled }
     var isDrawExposureManual: Bool { drawRound?.draw.exposure != nil }
@@ -203,6 +209,8 @@ final class CameraDesignModel: CameraScreenModel {
         shootingSettings.flashEnabled.toggle()
         save()
     }
+    func setRawEnabled(_ enabled: Bool) { rawEnabled = enabled }
+
     func setDrawEnabled(_ enabled: Bool) {
         drawEnabled = enabled
         if !enabled { drawRound = nil }

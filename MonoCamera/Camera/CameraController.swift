@@ -22,6 +22,12 @@ private extension CameraLens {
 
 final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     static let preferredExposureRange: ClosedRange<Float> = -3...3
+    private static let rawFormatsKeyPath = "availableRawPhotoPixelFormatTypes"
+
+    struct CapturedPhoto: Sendable {
+        let processed: Data
+        let rawDNG: Data?
+    }
 
     let session = AVCaptureSession()
     private let photoOutput = AVCapturePhotoOutput()
@@ -45,12 +51,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var lastFocusPoint: CGPoint?
     private var pendingExposureRelock: DispatchWorkItem?
     private var observers: [NSObjectProtocol] = []
+    private var lastPublishedRawSupport: Bool?
     var onStateChange: ((Bool) -> Void)?
     var onExposureRange: (@MainActor (ClosedRange<Float>) -> Void)?
     var onCameraControlExposureChange: (@MainActor (Float) -> Void)?
     var onDrawExposureLimits: (@MainActor (DrawExposureLimits?) -> Void)?
     var onLensesAvailable: (@MainActor ([CameraLensOption], CameraLensSelection) -> Void)?
     var onFlashSupportChange: (@MainActor (Bool) -> Void)?
+    var onRawSupportChange: (@MainActor (Bool) -> Void)?
     var onHistogram: (([[Float]]) -> Void)?
     @MainActor private var pendingExposureUpdate: DispatchWorkItem?
 
@@ -68,9 +76,23 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 self?.resumeAfterInterruption()
             })
         }
+        // The Swift array overlay isn't observable by key path. Observe the AVFoundation property directly.
+        photoOutput.addObserver(self, forKeyPath: Self.rawFormatsKeyPath, options: [], context: nil)
     }
 
-    deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+    deinit {
+        photoOutput.removeObserver(self, forKeyPath: Self.rawFormatsKeyPath)
+        observers.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    override func observeValue(forKeyPath keyPath: String?, of object: Any?,
+                               change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?) {
+        guard keyPath == Self.rawFormatsKeyPath, (object as? AVCapturePhotoOutput) === photoOutput else {
+            super.observeValue(forKeyPath: keyPath, of: object, change: change, context: context)
+            return
+        }
+        sessionQueue.async { [weak self] in self?.publishRawSupport() }
+    }
 
     func start(completion: @escaping (Error?) -> Void) {
         sessionQueue.async {
@@ -84,7 +106,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                     return
                 }
             }
-            if !self.session.isRunning { self.session.startRunning() }
+            if !self.session.isRunning {
+                self.configureAppleProRAW()
+                self.session.startRunning()
+            }
             do {
                 try self.refreshActiveLens()
             } catch {
@@ -92,6 +117,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 return
             }
             self.publishFlashSupport()
+            self.publishRawSupport()
             self.publishDrawExposureLimits()
             DispatchQueue.main.async { completion(self.session.isRunning ? nil : CameraError.unavailable) }
         }
@@ -249,7 +275,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         sessionQueue.async {
             guard self.wantsRunning, self.configured else { return }
             self.cancelPendingDraw()
-            if !self.session.isRunning { self.session.startRunning() }
+            if !self.session.isRunning {
+                self.configureAppleProRAW()
+                self.session.startRunning()
+            }
             do {
                 try self.refreshActiveLens()
             } catch {
@@ -258,6 +287,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             }
             let ready = self.session.isRunning
             self.publishFlashSupport()
+            self.publishRawSupport()
             self.publishDrawExposureLimits()
             DispatchQueue.main.async { self.onStateChange?(ready) }
         }
@@ -270,6 +300,35 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private func publishFlashSupport() {
         let supported = supportsFlash
         DispatchQueue.main.async { self.onFlashSupportChange?(supported) }
+    }
+
+    private func configureAppleProRAW() {
+        let supported = photoOutput.isAppleProRAWSupported
+        if photoOutput.isAppleProRAWEnabled != supported {
+            photoOutput.isAppleProRAWEnabled = supported
+        }
+    }
+
+    private func preferredRawFormat(for device: AVCaptureDevice, connection: AVCaptureConnection) -> OSType? {
+        let formats = photoOutput.availableRawPhotoPixelFormatTypes
+        if let proRAW = formats.first(where: AVCapturePhotoOutput.isAppleProRAWPixelFormat) {
+            return proRAW
+        }
+        // AVFoundation rejects Bayer RAW requests if the sensor or output is zoomed.
+        guard device.videoZoomFactor == 1, connection.videoScaleAndCropFactor == 1 else { return nil }
+        return formats.first(where: AVCapturePhotoOutput.isBayerRAWPixelFormat)
+    }
+
+    private func publishRawSupport() {
+        let supported: Bool
+        if let device = captureDevice, let connection = photoOutput.connection(with: .video) {
+            supported = preferredRawFormat(for: device, connection: connection) != nil
+        } else {
+            supported = false
+        }
+        guard lastPublishedRawSupport != supported else { return }
+        lastPublishedRawSupport = supported
+        DispatchQueue.main.async { self.onRawSupportChange?(supported) }
     }
 
     private func publishDrawExposureLimits() {
@@ -358,8 +417,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         device.activeVideoMaxFrameDuration = .invalid
     }
 
-    func capture(priority: CapturePriority, flashEnabled: Bool, rotationAngle: CGFloat,
-                 completion: @escaping (Result<Data, Error>) -> Void) {
+    func capture(priority: CapturePriority, flashEnabled: Bool, includeRAW: Bool, rotationAngle: CGFloat,
+                 completion: @escaping (Result<CapturedPhoto, Error>) -> Void) {
         sessionQueue.async {
             guard self.session.isRunning, let device = self.captureDevice,
                   let connection = self.photoOutput.connection(with: .video) else {
@@ -383,9 +442,22 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             } else {
                 format = [AVVideoCodecKey: AVVideoCodecType.jpeg]
             }
-            let settings = AVCapturePhotoSettings(format: format)
+            let settings: AVCapturePhotoSettings
+            let usesBayerRAW: Bool
+            if includeRAW {
+                guard let rawFormat = self.preferredRawFormat(for: device, connection: connection) else {
+                    self.publishRawSupport()
+                    DispatchQueue.main.async { completion(.failure(CameraError.rawUnavailable)) }
+                    return
+                }
+                settings = AVCapturePhotoSettings(rawPixelFormatType: rawFormat, processedFormat: format)
+                usesBayerRAW = AVCapturePhotoOutput.isBayerRAWPixelFormat(rawFormat)
+            } else {
+                settings = AVCapturePhotoSettings(format: format)
+                usesBayerRAW = false
+            }
             // AVFoundation may override manual ISO and duration for multi-frame fusion at higher priorities.
-            let requestedPriority = self.usesDrawExposure ? .speed : priority.photoQualityPrioritization
+            let requestedPriority = self.usesDrawExposure || usesBayerRAW ? .speed : priority.photoQualityPrioritization
             let maximumPriority = self.photoOutput.maxPhotoQualityPrioritization
             settings.photoQualityPrioritization = requestedPriority.rawValue <= maximumPriority.rawValue
                 ? requestedPriority : maximumPriority
@@ -401,7 +473,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             }
 
             let identifier = settings.uniqueID
-            let delegate = PhotoDelegate(requiresFlash: flashEnabled) { [weak self] result in
+            let delegate = PhotoDelegate(requiresFlash: flashEnabled, requiresRAW: includeRAW) { [weak self] result in
                 guard let self else { return }
                 self.sessionQueue.async {
                     self.captures.removeValue(forKey: identifier)
@@ -464,10 +536,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                     }
                 }
                 self.selectedLens = lens
+                self.configureAppleProRAW()
                 self.applyPortraitPreviewRotation()
                 self.nativeZoomFactorsByLens[lens.lens] = Self.nativeZoomFactors(for: device)
                 self.renderer.clear()
                 self.publishFlashSupport()
+                self.publishRawSupport()
                 self.publishDrawExposureLimits()
                 self.publishLenses()
                 DispatchQueue.main.async { completion(nil) }
@@ -480,6 +554,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                         DispatchQueue.main.async { self.onStateChange?(false) }
                     }
                 }
+                if self.configured { self.configureAppleProRAW() }
+                self.publishRawSupport()
                 DispatchQueue.main.async { completion(error) }
             }
         }
@@ -562,12 +638,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         session.removeInput(current)
-        guard session.canAddInput(replacement) else {
-            session.addInput(current)
-            return false
-        }
-        session.addInput(replacement)
-        return true
+        let canReplace = session.canAddInput(replacement)
+        session.addInput(canReplace ? replacement : current)
+        if configured { configureAppleProRAW() }
+        return canReplace
     }
 
     private func resetCaptureConfiguration() {
@@ -727,22 +801,28 @@ extension CameraController: AVCaptureSessionControlsDelegate {
 
 private final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     private let requiresFlash: Bool
-    private let completion: (Result<Data, Error>) -> Void
-    private var result: Result<Data, Error>?
+    private let requiresRAW: Bool
+    private let completion: (Result<CameraController.CapturedPhoto, Error>) -> Void
+    private var processedPhoto: Data?
+    private var rawDNG: Data?
+    private var processingError: Error?
 
-    init(requiresFlash: Bool, completion: @escaping (Result<Data, Error>) -> Void) {
+    init(requiresFlash: Bool, requiresRAW: Bool,
+         completion: @escaping (Result<CameraController.CapturedPhoto, Error>) -> Void) {
         self.requiresFlash = requiresFlash
+        self.requiresRAW = requiresRAW
         self.completion = completion
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto,
                      error: Error?) {
-        if let error { result = .failure(error); return }
+        if let error { processingError = error; return }
         guard let data = photo.fileDataRepresentation() else {
-            result = .failure(CameraError.invalidPhoto)
+            processingError = CameraError.invalidPhoto
             return
         }
-        result = .success(data)
+        if photo.isRawPhoto { rawDNG = data }
+        else { processedPhoto = data }
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
@@ -753,9 +833,15 @@ private final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
             completion(.failure(error))
         } else if requiresFlash && !resolvedSettings.isFlashEnabled {
             completion(.failure(CameraError.flashUnavailable))
+        } else if let processingError {
+            completion(.failure(processingError))
+        } else if let processedPhoto, !requiresRAW || rawDNG != nil {
+            completion(.success(.init(processed: processedPhoto, rawDNG: rawDNG)))
         } else {
-            completion(result ?? .failure(CameraError.invalidPhoto))
+            completion(.failure(CameraError.invalidPhoto))
         }
-        result = nil
+        processedPhoto = nil
+        rawDNG = nil
+        processingError = nil
     }
 }

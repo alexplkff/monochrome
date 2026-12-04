@@ -25,6 +25,8 @@ protocol CameraScreenModel: ObservableObject {
     var isSaveQueueFull: Bool { get }
     var cameraReady: Bool { get }
     var flashSupported: Bool { get }
+    var rawEnabled: Bool { get }
+    var rawStatusMessage: String? { get }
     var isWaitingForShutter: Bool { get }
     var exposureBias: Float { get }
     var exposureRange: ClosedRange<Float> { get }
@@ -74,6 +76,7 @@ protocol CameraScreenModel: ObservableObject {
     func cancel()
     func toggleFlash()
     func shutter()
+    func setRawEnabled(_ enabled: Bool)
     func setDrawEnabled(_ enabled: Bool)
     func rollDraw()
     func setExposureEnabled(_ enabled: Bool)
