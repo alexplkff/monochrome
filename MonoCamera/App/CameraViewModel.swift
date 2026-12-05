@@ -131,8 +131,7 @@ final class CameraViewModel: ObservableObject {
 
     init() {
         let defaults = UserDefaults.standard
-        let rawEnabled = defaults.bool(forKey: Self.rawPreferenceKey)
-        self.rawEnabled = rawEnabled
+        self.rawEnabled = defaults.bool(forKey: Self.rawPreferenceKey)
         self.drawEnabled = defaults.bool(forKey: "camera.drawEnabled")
         self.unfinishedDraw = defaults.data(forKey: "camera.unfinishedDraw").flatMap {
             try? JSONDecoder().decode(CameraDrawRound.self, from: $0)
@@ -153,7 +152,7 @@ final class CameraViewModel: ObservableObject {
         self.shootingSettings = repository.selected.shootingSettings
         let renderer = MetalPreviewRenderer()
         self.renderer = renderer
-        self.controller = renderer.map { CameraController(renderer: $0, rawEnabled: rawEnabled) }
+        self.controller = renderer.map(CameraController.init(renderer:))
         let exposureStore = DoubleExposureStore()
         self.exposureStore = exposureStore
         self.photoQueue = PhotoProcessingQueue { [engine = renderer?.engine, exposureStore] job in
@@ -378,23 +377,9 @@ final class CameraViewModel: ObservableObject {
     }
 
     func setRawEnabled(_ enabled: Bool) {
-        guard enabled != rawEnabled, !isCapturing, !isSwitchingLens, !isApplyingDraw else { return }
+        guard enabled != rawEnabled, !isCapturing else { return }
         rawEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: Self.rawPreferenceKey)
-        guard let controller else { return }
-        isSwitchingLens = true
-        controller.setRawEnabled(enabled, exposureBias: autoExposureBias) { [weak self] result in
-            guard let self else { return }
-            self.isSwitchingLens = false
-            switch result {
-            case .success(true) where self.isDrawExposureManual && self.cameraReady:
-                self.applyDrawExposure(self.drawRound?.adjustedDraw(using: self.drawExposureLimits).exposure) {}
-            case .success:
-                break
-            case .failure(let error):
-                self.show(error)
-            }
-        }
     }
 
     func setDrawEnabled(_ enabled: Bool) {

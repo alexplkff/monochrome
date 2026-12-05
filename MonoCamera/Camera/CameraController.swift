@@ -40,8 +40,6 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var physicalLensOptions: [CameraLensOption] = []
     private var nativeZoomFactorsByLens: [CameraLens: [Double]] = [:]
     private var selectedLens: CameraLensSelection = .wide
-    private var stabilizedPhotoDimensions: CMVideoDimensions?
-    private var rawEnabled: Bool
     private var configured = false
     private var wantsRunning = false
     private var captures: [Int64: PhotoDelegate] = [:]
@@ -64,9 +62,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     var onHistogram: (([[Float]]) -> Void)?
     @MainActor private var pendingExposureUpdate: DispatchWorkItem?
 
-    init(renderer: MetalPreviewRenderer, rawEnabled: Bool) {
+    init(renderer: MetalPreviewRenderer) {
         self.renderer = renderer
-        self.rawEnabled = rawEnabled
         super.init()
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: AVCaptureSession.wasInterruptedNotification,
@@ -312,28 +309,6 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
     }
 
-    func setRawEnabled(_ enabled: Bool, exposureBias: Float,
-                       completion: @escaping (Result<Bool, Error>) -> Void) {
-        sessionQueue.async {
-            self.rawEnabled = enabled
-            guard let device = self.captureDevice, self.session.isRunning else {
-                DispatchQueue.main.async { completion(.success(false)) }
-                return
-            }
-            do {
-                let changed = try self.updateCaptureFormat(for: device, exposureBias: exposureBias)
-                self.publishRawSupport()
-                DispatchQueue.main.async { completion(.success(changed)) }
-            } catch {
-                self.resetCaptureConfiguration()
-                DispatchQueue.main.async {
-                    self.onStateChange?(false)
-                    completion(.failure(error))
-                }
-            }
-        }
-    }
-
     private func preferredRawFormat(for device: AVCaptureDevice, connection: AVCaptureConnection) -> OSType? {
         let formats = photoOutput.availableRawPhotoPixelFormatTypes
         if let proRAW = formats.first(where: AVCapturePhotoOutput.isAppleProRAWPixelFormat) {
@@ -482,21 +457,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 usesBayerRAW = false
             }
             // AVFoundation may override manual ISO and duration for multi-frame fusion at higher priorities.
-            let requestedPriority: AVCapturePhotoOutput.QualityPrioritization
-            if self.usesDrawExposure || usesBayerRAW {
-                requestedPriority = .speed
-            } else if !flashEnabled, self.selectedZoomPrefersStabilization, device.activeFormat.isHighPhotoQualitySupported {
-                requestedPriority = .quality
-            } else {
-                requestedPriority = priority.photoQualityPrioritization
-            }
+            let requestedPriority = self.usesDrawExposure || usesBayerRAW ? .speed : priority.photoQualityPrioritization
             let maximumPriority = self.photoOutput.maxPhotoQualityPrioritization
             settings.photoQualityPrioritization = requestedPriority.rawValue <= maximumPriority.rawValue
                 ? requestedPriority : maximumPriority
             settings.flashMode = flashEnabled ? .on : .off
-            if let dimensions = self.stabilizedPhotoDimensions {
-                settings.maxPhotoDimensions = dimensions
-            }
 
             // The photo output records the orientation in the original's metadata.
             guard connection.isVideoRotationAngleSupported(rotationAngle) else {
@@ -542,7 +507,6 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                     }
                     do {
                         // The photo preset can choose a different format after attaching the input.
-                        self.configureStabilizedPhotoFormat(for: device, selecting: lens)
                         let range = try self.configureCameraControls(
                             for: device, exposureBias: exposureBias,
                             point: self.lastFocusPoint, lock: self.exposureLocked,
@@ -558,9 +522,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                         DispatchQueue.main.async { self.onExposureRange?(range) }
                     } catch {
                         self.nativeZoomFactorsByLens[lens.lens] = Self.nativeZoomFactors(for: device)
-                        if self.replaceInput(newInput, with: previousInput) {
-                            self.configureStabilizedPhotoFormat(for: previousInput.device, selecting: self.selectedLens)
-                        } else {
+                        do {
+                            guard self.replaceInput(newInput, with: previousInput) else {
+                                throw CameraError.configurationFailed
+                            }
+                            self.applyPortraitPreviewRotation()
+                            try self.refreshActiveLens()
+                        } catch {
                             self.resetCaptureConfiguration()
                             DispatchQueue.main.async { self.onStateChange?(false) }
                         }
@@ -569,8 +537,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 }
                 self.selectedLens = lens
                 self.configureAppleProRAW()
+                self.applyPortraitPreviewRotation()
                 self.nativeZoomFactorsByLens[lens.lens] = Self.nativeZoomFactors(for: device)
-                self.configurePreview(for: device)
                 self.renderer.clear()
                 self.publishFlashSupport()
                 self.publishRawSupport()
@@ -578,8 +546,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 self.publishLenses()
                 DispatchQueue.main.async { completion(nil) }
             } catch {
-                if self.configured {
-                    self.configureAppleProRAW()
+                if self.captureDevice === device {
                     do {
                         try self.refreshActiveLens()
                     } catch {
@@ -587,6 +554,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                         DispatchQueue.main.async { self.onStateChange?(false) }
                     }
                 }
+                if self.configured { self.configureAppleProRAW() }
                 self.publishRawSupport()
                 DispatchQueue.main.async { completion(error) }
             }
@@ -639,7 +607,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             captureDevice = device
             captureInput = input
             selectedLens = .wide
-            configurePreview(for: device)
+            applyPortraitPreviewRotation()
             DispatchQueue.main.async { self.onExposureRange?(range) }
         } catch {
             resetCaptureConfiguration()
@@ -672,98 +640,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         session.removeInput(current)
         let canReplace = session.canAddInput(replacement)
         session.addInput(canReplace ? replacement : current)
-        if canReplace { restorePhotoPreset() }
         if configured { configureAppleProRAW() }
         return canReplace
-    }
-
-    private func restorePhotoPreset() {
-        guard session.sessionPreset == .inputPriority || stabilizedPhotoDimensions != nil else { return }
-        if session.sessionPreset == .inputPriority { session.sessionPreset = .photo }
-        previewOutput?.automaticallyConfiguresOutputBufferDimensions = true
-        stabilizedPhotoDimensions = nil
-    }
-
-    private func configureStabilizedPhotoFormat(for device: AVCaptureDevice, selecting lens: CameraLensSelection) {
-        let current = device.activeFormat
-        let options = lensOptions.filter { $0.id.lens == lens.lens }
-        guard !rawEnabled, !usesDrawExposure, !current.isHighPhotoQualitySupported,
-              options.contains(where: { $0.id == lens && $0.prefersStabilization }),
-              options.allSatisfy(\.prefersStabilization),
-              let video = previewOutput,
-              let photoDimensions = current.supportedMaxPhotoDimensions.first else { return }
-
-        let currentVideoDimensions = CMVideoFormatDescriptionGetDimensions(current.formatDescription)
-        let nativeZooms = options.map(\.id.deviceZoomFactor).filter { $0 > 1 }
-        let wasFlashSupported = supportsFlash
-        let candidates = device.formats.filter { format in
-            guard format.isHighPhotoQualitySupported,
-                  format.supportedMaxPhotoDimensions.contains(where: {
-                      $0.width == photoDimensions.width && $0.height == photoDimensions.height
-                  }),
-                  abs(format.videoFieldOfView - current.videoFieldOfView) < 1,
-                  format.isVideoStabilizationModeSupported(.standard)
-                    || format.isVideoStabilizationModeSupported(.previewOptimized),
-                  !format.unsupportedCaptureOutputClasses.contains(where: {
-                      $0 == AVCapturePhotoOutput.self || $0 == AVCaptureVideoDataOutput.self
-                  }),
-                  nativeZooms.allSatisfy({ zoom in
-                      CGFloat(zoom) <= format.videoMaxZoomFactor
-                          && format.secondaryNativeResolutionZoomFactors.contains(CGFloat(zoom))
-                  }) else { return false }
-
-            let videoDimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-            return Int64(videoDimensions.width) * Int64(currentVideoDimensions.height)
-                == Int64(currentVideoDimensions.width) * Int64(videoDimensions.height)
-        }
-        // Standard stabilization is available on some formats that also support full-quality photos.
-        guard let format = candidates.first(where: { $0.isVideoStabilizationModeSupported(.standard) })
-            ?? candidates.first, (try? device.lockForConfiguration()) != nil else { return }
-
-        session.beginConfiguration()
-        video.automaticallyConfiguresOutputBufferDimensions = false
-        video.deliversPreviewSizedOutputBuffers = true
-        device.activeFormat = format
-        device.unlockForConfiguration()
-        // The alternate format can default to video resolution even when it supports full-size stills.
-        photoOutput.maxPhotoDimensions = photoDimensions
-        session.commitConfiguration()
-        stabilizedPhotoDimensions = photoDimensions
-
-        // A format can advertise a native crop that the configured outputs cannot sustain together.
-        let retainsNativeZoom = nativeZooms.allSatisfy { Self.supportsZoom($0, on: device) }
-        let retainsFlash = !wasFlashSupported || supportsFlash
-        if !retainsNativeZoom || !retainsFlash {
-            session.beginConfiguration()
-            restorePhotoPreset()
-            session.commitConfiguration()
-        }
-    }
-
-    private func updateCaptureFormat(for device: AVCaptureDevice, exposureBias: Float) throws -> Bool {
-        let previousFormat = device.activeFormat
-        if rawEnabled, stabilizedPhotoDimensions != nil {
-            session.beginConfiguration()
-            restorePhotoPreset()
-            session.commitConfiguration()
-        } else if stabilizedPhotoDimensions == nil {
-            configureStabilizedPhotoFormat(for: device, selecting: selectedLens)
-        }
-        guard device.activeFormat !== previousFormat else { return false }
-
-        configureAppleProRAW()
-        let range = try configureCameraControls(for: device, exposureBias: exposureBias,
-                                                point: lastFocusPoint, lock: exposureLocked,
-                                                zoomFactor: selectedLens.deviceZoomFactor)
-        if #available(iOS 18.0, *), cameraControlSlider != nil {
-            installCameraControlSlider(in: range, bias: exposureBias)
-        }
-        configurePreview(for: device)
-        renderer.clear()
-        publishFlashSupport()
-        publishDrawExposureLimits()
-        DispatchQueue.main.async { self.onExposureRange?(range) }
-        return true
     }
 
     private func resetCaptureConfiguration() {
@@ -774,7 +652,6 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         session.commitConfiguration()
         captureInput = nil
         captureDevice = nil
-        stabilizedPhotoDimensions = nil
         configured = false
         renderer.clear()
     }
@@ -807,12 +684,6 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     private func refreshActiveLens() throws {
         guard let device = captureDevice else { throw CameraError.unavailable }
-        if rawEnabled, stabilizedPhotoDimensions != nil {
-            session.beginConfiguration()
-            restorePhotoPreset()
-            session.commitConfiguration()
-            configureAppleProRAW()
-        }
         nativeZoomFactorsByLens[selectedLens.lens] = Self.nativeZoomFactors(for: device)
         if !Self.supportsZoom(selectedLens.deviceZoomFactor, on: device) {
             try setZoom(1, on: device)
@@ -820,23 +691,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         } else if device.videoZoomFactor != CGFloat(selectedLens.deviceZoomFactor) {
             try setZoom(selectedLens.deviceZoomFactor, on: device)
         }
-        if !rawEnabled, stabilizedPhotoDimensions == nil {
-            _ = try updateCaptureFormat(for: device, exposureBias: device.exposureTargetBias)
-        }
-        configurePreview(for: device)
         publishLenses()
     }
 
-    private var lensOptions: [CameraLensOption] {
-        CameraLensOption.available(physical: physicalLensOptions, nativeZoomFactors: nativeZoomFactorsByLens)
-    }
-
-    private var selectedZoomPrefersStabilization: Bool {
-        lensOptions.first { $0.id == selectedLens }?.prefersStabilization == true
-    }
-
     private func publishLenses() {
-        let options = lensOptions
+        let options = CameraLensOption.available(physical: physicalLensOptions,
+                                                 nativeZoomFactors: nativeZoomFactorsByLens)
         let selected = selectedLens
         DispatchQueue.main.async { self.onLensesAvailable?(options, selected) }
     }
@@ -879,34 +739,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         return range
     }
 
-    private var previewOutput: AVCaptureVideoDataOutput? {
-        session.outputs.compactMap { $0 as? AVCaptureVideoDataOutput }.first
-    }
-
-    private func configurePreview(for device: AVCaptureDevice) {
-        guard let video = previewOutput,
-              let connection = video.connection(with: .video) else { return }
-        if connection.isVideoRotationAngleSupported(90), connection.videoRotationAngle != 90 {
+    private func applyPortraitPreviewRotation() {
+        if let connection = session.outputs.compactMap({ $0 as? AVCaptureVideoDataOutput }).first?.connection(with: .video),
+           connection.isVideoRotationAngleSupported(90) {
             connection.videoRotationAngle = 90
         }
-
-        let mode = previewStabilizationMode(for: device.activeFormat, output: video, connection: connection)
-        if connection.preferredVideoStabilizationMode != mode {
-            connection.preferredVideoStabilizationMode = mode
-        }
-    }
-
-    private func previewStabilizationMode(for format: AVCaptureDevice.Format, output: AVCaptureVideoDataOutput,
-                                          connection: AVCaptureConnection) -> AVCaptureVideoStabilizationMode {
-        guard selectedZoomPrefersStabilization, connection.isVideoStabilizationSupported else { return .off }
-        if #available(iOS 26.0, *), format.isVideoStabilizationModeSupported(.lowLatency) {
-            return .lowLatency
-        }
-        if format.isVideoStabilizationModeSupported(.standard) { return .standard }
-        if output.deliversPreviewSizedOutputBuffers, format.isVideoStabilizationModeSupported(.previewOptimized) {
-            return .previewOptimized
-        }
-        return .auto
     }
 
     func setHistogramEnabled(_ enabled: Bool) {
