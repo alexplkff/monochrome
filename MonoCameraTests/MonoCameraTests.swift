@@ -416,18 +416,22 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
             CameraLensOption(lens: .telephoto, zoomFactor: 100.0 / 24)
         ]
         let options = CameraLensOption.available(physical: physical, nativeZoomFactors: [.wide: [2], .telephoto: [2]])
-        XCTAssertEqual(options.map(\.zoomFactor), [0.5, 1, 2, 100.0 / 24, 8])
+        XCTAssertEqual(options.map(\.zoomFactor), [0.5, 1, 2, 4, 8])
         XCTAssertEqual(options[2].id, CameraLensSelection(lens: .wide, deviceZoomFactor: 2))
+        XCTAssertEqual(options[3].id, CameraLensSelection(lens: .telephoto))
         XCTAssertEqual(options[4].id, CameraLensSelection(lens: .telephoto, deviceZoomFactor: 2))
+        XCTAssertEqual(options.filter(\.prefersStabilization).map(\.zoomFactor), [4, 8])
         XCTAssertEqual(Set(options.map(\.id)).count, options.count)
 
         let mainOnly = CameraLensOption.available(physical: physical, nativeZoomFactors: [.wide: [2]])
-        XCTAssertEqual(mainOnly.map(\.zoomFactor), [0.5, 1, 2, 100.0 / 24])
+        XCTAssertEqual(mainOnly.map(\.zoomFactor), [0.5, 1, 2, 4])
+        XCTAssertEqual(mainOnly.filter(\.prefersStabilization).map(\.zoomFactor), [4])
         let fiveTimes = CameraLensOption.available(
             physical: [.wide, CameraLensOption(lens: .telephoto, zoomFactor: 5)],
             nativeZoomFactors: [.telephoto: [2]]
         )
         XCTAssertEqual(fiveTimes.map(\.zoomFactor), [1, 5])
+        XCTAssertFalse(fiveTimes.contains(where: \.prefersStabilization))
     }
 
     func testPhysicalLensTakesPrecedenceOverANativeCropWithTheSameLabel() {

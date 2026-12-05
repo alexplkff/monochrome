@@ -47,6 +47,8 @@ struct CameraLensOption: Identifiable, Sendable {
     let id: CameraLensSelection
     let zoomFactor: Double?
 
+    var prefersStabilization: Bool { zoomFactor == 4 || zoomFactor == 8 }
+
     static let wide = Self(lens: .wide, zoomFactor: 1)
 
     init(lens: CameraLens, zoomFactor: Double?, deviceZoomFactor: Double = 1) {
@@ -56,7 +58,7 @@ struct CameraLensOption: Identifiable, Sendable {
 
     static func available(physical: [Self], nativeZoomFactors: [CameraLens: [Double]]) -> [Self] {
         var options = physical
-        for target in [2.0, 8.0] {
+        for target in [2.0, 4.0, 8.0] {
             let matchingPhysical = physical.first { option in
                 guard let base = option.zoomFactor else { return false }
                 return matches(base, target: target)
