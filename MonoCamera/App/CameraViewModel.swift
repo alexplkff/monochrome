@@ -6,6 +6,7 @@ import CoreImage
 @MainActor
 final class CameraViewModel: ObservableObject {
     private static let rawPreferenceKey = "camera.rawEnabled"
+    private static let autoMacroPreferenceKey = "camera.autoMacroEnabled"
 
     @Published private(set) var presets: [FilterPreset]
     @Published private(set) var availableLUTs: [CubeLUTReference]
@@ -30,6 +31,9 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var flashSupported = false
     @Published private(set) var rawEnabled: Bool
     @Published private var rawSupported = false
+    @Published private(set) var autoMacroEnabled: Bool
+    @Published private(set) var autoMacroSupported = false
+    @Published private var autoMacroActive = false
     @Published private var autoExposureBias: Float = 0
     @Published private var autoExposureRange = CameraController.preferredExposureRange
     @Published private(set) var availableLenses: [CameraLensOption] = [.wide]
@@ -91,6 +95,11 @@ final class CameraViewModel: ObservableObject {
     private var captureParameters: FilterParameters { drawRound?.draw.parameters ?? draft }
     private var usesRAW: Bool { rawEnabled && !usesDoubleExposure && !captureParameters.usesColorLUT }
 
+    var showsAutoMacro: Bool {
+        cameraReady && autoMacroEnabled && autoMacroActive && selectedLens == .wide
+            && drawRound == nil && !isApplyingDraw
+    }
+
     var rawStatusMessage: String? {
         guard rawEnabled else { return nil }
         if !usesRAW { return "RAW приостановлен" }
@@ -132,6 +141,7 @@ final class CameraViewModel: ObservableObject {
     init() {
         let defaults = UserDefaults.standard
         self.rawEnabled = defaults.bool(forKey: Self.rawPreferenceKey)
+        self.autoMacroEnabled = defaults.bool(forKey: Self.autoMacroPreferenceKey)
         self.drawEnabled = defaults.bool(forKey: "camera.drawEnabled")
         self.unfinishedDraw = defaults.data(forKey: "camera.unfinishedDraw").flatMap {
             try? JSONDecoder().decode(CameraDrawRound.self, from: $0)
@@ -184,6 +194,12 @@ final class CameraViewModel: ObservableObject {
         self.controller?.onRawSupportChange = { [weak self] supported in
             self?.rawSupported = supported
         }
+        self.controller?.onMacroAvailabilityChange = { [weak self] supported in
+            self?.autoMacroSupported = supported
+        }
+        self.controller?.onMacroActiveChange = { [weak self] active in
+            self?.autoMacroActive = active
+        }
         self.controller?.onDrawExposureLimits = { [weak self] limits in
             self?.drawExposureLimits = limits
         }
@@ -213,6 +229,7 @@ final class CameraViewModel: ObservableObject {
     private func restoreExposure() async {
         let state = await exposureStore.snapshot()
         exposureEnabled = state.enabled
+        syncAutoMacroPolicy()
         exposureSettings = state.settings
         await reloadExposureState()
         // Resume a first-original write interrupted before the second capture.
@@ -380,6 +397,25 @@ final class CameraViewModel: ObservableObject {
         guard enabled != rawEnabled, !isCapturing else { return }
         rawEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: Self.rawPreferenceKey)
+        syncAutoMacroPolicy()
+    }
+
+    func setAutoMacroEnabled(_ enabled: Bool) {
+        guard !enabled || autoMacroSupported else { return }
+        guard enabled != autoMacroEnabled, !isCapturing, !isSwitchingLens else { return }
+        autoMacroEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.autoMacroPreferenceKey)
+        syncAutoMacroPolicy()
+    }
+
+    func skipMacroForNextPhoto() {
+        guard showsAutoMacro, !isCapturing, !isSwitchingLens, let controller else { return }
+        isSwitchingLens = true
+        controller.skipMacroForNextPhoto { [weak self] error in
+            guard let self else { return }
+            self.isSwitchingLens = false
+            if let error { self.show(error) }
+        }
     }
 
     func setDrawEnabled(_ enabled: Bool) {
@@ -443,6 +479,7 @@ final class CameraViewModel: ObservableObject {
         drawRequest += 1
         let request = drawRequest
         isApplyingDraw = true
+        syncAutoMacroPolicy()
         controller.applyDrawExposure(exposure) { [weak self] result in
             guard let self, self.drawRequest == request else { return }
             self.pendingDrawExposureBias = nil
@@ -456,6 +493,7 @@ final class CameraViewModel: ObservableObject {
                 self.needsDrawExposureRestore = true
                 self.show(error)
             }
+            self.syncAutoMacroPolicy()
         }
     }
 
@@ -801,9 +839,16 @@ final class CameraViewModel: ObservableObject {
     }
 
     private func publishPreview() {
+        syncAutoMacroPolicy()
         renderer?.update(parameters: drawRound?.draw.parameters ?? draft,
                          showsGrain: drawRound != nil || shootingSettings.grainPreviewEnabled,
                          showsClipping: shootingSettings.clippingPreviewEnabled, exposure: exposurePreview)
+    }
+
+    private func syncAutoMacroPolicy() {
+        controller?.setAutoMacroPolicy(enabled: autoMacroEnabled,
+                                       allowed: drawRound == nil && !isApplyingDraw && !needsDrawExposureRestore,
+                                       requiresRAW: usesRAW)
     }
 
     private func show(_ error: Error) {

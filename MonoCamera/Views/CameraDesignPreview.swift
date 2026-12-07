@@ -41,6 +41,12 @@ final class CameraDesignModel: CameraScreenModel {
     @Published private(set) var focusLocked = false
     @Published private(set) var drawEnabled = false
     @Published private(set) var rawEnabled = false
+    @Published private(set) var autoMacroEnabled = false
+    @Published private var skipsNextMacroPhoto = false
+    let autoMacroSupported = true
+    var showsAutoMacro: Bool {
+        autoMacroEnabled && !skipsNextMacroPhoto && selectedLens == .wide && drawRound == nil
+    }
     @Published private var drawRound: CameraDrawRound?
     private var unfinishedDraw: CameraDrawRound?
     private let drawExposureLimits = DrawExposureLimits(minSeconds: 1 / 8000, maxSeconds: 1,
@@ -210,6 +216,12 @@ final class CameraDesignModel: CameraScreenModel {
         save()
     }
     func setRawEnabled(_ enabled: Bool) { rawEnabled = enabled }
+    func setAutoMacroEnabled(_ enabled: Bool) {
+        autoMacroEnabled = enabled
+        skipsNextMacroPhoto = false
+    }
+
+    func skipMacroForNextPhoto() { skipsNextMacroPhoto = true }
 
     func setDrawEnabled(_ enabled: Bool) {
         drawEnabled = enabled
@@ -232,6 +244,7 @@ final class CameraDesignModel: CameraScreenModel {
     }
 
     func shutter() {
+        skipsNextMacroPhoto = false
         if drawRound != nil {
             drawRound?.recordCapture()
             unfinishedDraw = nil

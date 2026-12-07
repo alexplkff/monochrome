@@ -212,7 +212,11 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                 Toggle("RAW", isOn: Binding(get: { model.rawEnabled }, set: model.setRawEnabled))
                 Toggle("Жребий", isOn: Binding(get: { model.drawEnabled }, set: model.setDrawEnabled))
                     .disabled(model.isApplyingDraw || model.isCapturing || editingExposureBias != nil)
+                Toggle("Автомакро", isOn: Binding(get: { model.autoMacroEnabled }, set: model.setAutoMacroEnabled))
+                    .disabled((!model.autoMacroSupported && !model.autoMacroEnabled)
+                              || model.isCapturing || model.isSwitchingLens)
             }
+            .toggleStyle(MonochromeToggleStyle())
             Section {
                 Button("Политика конфиденциальности", systemImage: "hand.raised") { openFromSettings(.privacy) }
             }

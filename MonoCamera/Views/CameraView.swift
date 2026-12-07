@@ -23,6 +23,23 @@ struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>
                     .overlay(alignment: .top) {
                         if model.shootingSettings.clippingPreviewEnabled { ClippingLegend() }
                     }
+                    .overlay(alignment: .bottomLeading) {
+                        if model.showsAutoMacro {
+                            Button(action: model.skipMacroForNextPhoto) {
+                                Image(systemName: "camera.macro")
+                                    .font(.system(size: 19, weight: .semibold))
+                                    .foregroundStyle(CameraUIStyle.Palette.foreground)
+                                    .frame(width: CameraUIStyle.Camera.quickControlSize,
+                                           height: CameraUIStyle.Camera.quickControlSize)
+                                    .background(CameraUIStyle.Palette.focusBackground, in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(model.isCapturing || model.isSwitchingLens)
+                            .accessibilityLabel("Автомакро включено")
+                            .accessibilityHint("Отключить автомакро для следующего кадра")
+                            .padding(12)
+                        }
+                    }
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     CameraControlsView(model: model, isLoadingPhoto: isLoadingPhoto,

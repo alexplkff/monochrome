@@ -409,6 +409,53 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(option.menuLabel, "Телефото")
     }
 
+    func testAutoMacroOnlyUsesTheMainStepAndRespectsRAWAndShootingMode() {
+        var macro = AutoMacroState()
+        XCTAssertFalse(macro.canUseMacro(at: .wide, supportsRAW: true))
+
+        macro.update(enabled: true, allowed: true, requiresRAW: true)
+        XCTAssertFalse(macro.canUseMacro(at: .wide, supportsRAW: false))
+        XCTAssertTrue(macro.canUseMacro(at: .wide, supportsRAW: nil))
+        XCTAssertFalse(macro.hasRequiredFormat(supportsRAW: nil))
+        XCTAssertTrue(macro.canUseMacro(at: .wide, supportsRAW: true))
+        XCTAssertFalse(macro.canUseMacro(at: CameraLensSelection(lens: .ultraWide), supportsRAW: true))
+        XCTAssertFalse(macro.canUseMacro(at: CameraLensSelection(lens: .wide, deviceZoomFactor: 2), supportsRAW: true))
+
+        macro.update(enabled: true, allowed: false, requiresRAW: false)
+        XCTAssertFalse(macro.canUseMacro(at: .wide, supportsRAW: true))
+
+        macro.update(enabled: true, allowed: true, requiresRAW: false)
+        XCTAssertTrue(macro.canUseMacro(at: .wide, supportsRAW: false))
+    }
+
+    func testAutoMacroResumesOnlyAfterTheNextSuccessfulCapture() {
+        var macro = AutoMacroState()
+        macro.update(enabled: true, allowed: true, requiresRAW: false)
+        macro.skipNextPhoto()
+        XCTAssertFalse(macro.canUseMacro(at: .wide, supportsRAW: nil))
+
+        macro.didFinishPhoto(captured: false)
+        XCTAssertFalse(macro.canUseMacro(at: .wide, supportsRAW: nil))
+
+        macro.didFinishPhoto(captured: true)
+        XCTAssertTrue(macro.canUseMacro(at: .wide, supportsRAW: nil))
+    }
+
+    func testAutoMacroCanChangeSwitchingPolicyOnTheSameOneTimesInput() {
+        var macro = AutoMacroState()
+        XCTAssertEqual(macro.inputMode(at: .wide, supportsRAW: nil), .mainOnly)
+
+        macro.update(enabled: true, allowed: true, requiresRAW: false)
+        XCTAssertEqual(macro.inputMode(at: .wide, supportsRAW: nil), .automatic)
+        macro.update(enabled: false, allowed: true, requiresRAW: false)
+        XCTAssertEqual(macro.inputMode(at: .wide, supportsRAW: nil), .mainOnly)
+
+        macro.update(enabled: false, allowed: true, requiresRAW: true)
+        XCTAssertEqual(macro.inputMode(at: .wide, supportsRAW: true), .physical)
+        macro.update(enabled: false, allowed: false, requiresRAW: false)
+        XCTAssertEqual(macro.inputMode(at: .wide, supportsRAW: nil), .physical)
+    }
+
     func testNativeLensOptionsUseTheReportedFactorOnEachPhysicalCamera() {
         let physical: [CameraLensOption] = [
             CameraLensOption(lens: .ultraWide, zoomFactor: 0.5),
