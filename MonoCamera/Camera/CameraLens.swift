@@ -43,6 +43,53 @@ struct CameraLensSelection: Hashable, Sendable {
     }
 }
 
+struct AutoMacroState {
+    enum InputMode {
+        case physical
+        case mainOnly
+        case automatic
+    }
+
+    private var enabled = false
+    private var allowed = true
+    private var requiresRAW = false
+    private var skipsNextPhoto = false
+
+    @discardableResult
+    mutating func update(enabled: Bool, allowed: Bool, requiresRAW: Bool) -> Bool {
+        guard enabled != self.enabled || allowed != self.allowed || requiresRAW != self.requiresRAW else {
+            return false
+        }
+        self.enabled = enabled
+        self.allowed = allowed
+        self.requiresRAW = requiresRAW
+        if !enabled { skipsNextPhoto = false }
+        return true
+    }
+
+    func canUseMacro(at lens: CameraLensSelection, supportsRAW: Bool?) -> Bool {
+        inputMode(at: lens, supportsRAW: supportsRAW) == .automatic
+    }
+
+    func inputMode(at lens: CameraLensSelection, supportsRAW: Bool?) -> InputMode {
+        guard allowed, !skipsNextPhoto, lens == .wide else { return .physical }
+        if enabled && (!requiresRAW || supportsRAW != false) { return .automatic }
+        return requiresRAW ? .physical : .mainOnly
+    }
+
+    func hasRequiredFormat(supportsRAW: Bool?) -> Bool {
+        !requiresRAW || supportsRAW == true
+    }
+
+    mutating func skipNextPhoto() {
+        skipsNextPhoto = true
+    }
+
+    mutating func didFinishPhoto(captured: Bool) {
+        if captured { skipsNextPhoto = false }
+    }
+}
+
 struct CameraLensOption: Identifiable, Sendable {
     let id: CameraLensSelection
     let zoomFactor: Double?

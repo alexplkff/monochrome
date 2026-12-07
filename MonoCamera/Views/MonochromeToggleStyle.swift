@@ -8,6 +8,7 @@
 import SwiftUI
 
 struct MonochromeToggleStyle: ToggleStyle {
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
 
@@ -32,9 +33,11 @@ struct MonochromeToggleStyle: ToggleStyle {
                     .padding(3)
             }
             .frame(width: 64, height: 30)
+            .opacity(isEnabled ? 1 : 0.5)
         }
         .contentShape(Rectangle())
         .onTapGesture {
+            guard isEnabled else { return }
             withAnimation(.easeInOut(duration: 0.18)) {
                 configuration.isOn.toggle()
             }

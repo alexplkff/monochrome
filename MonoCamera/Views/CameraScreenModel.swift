@@ -27,6 +27,9 @@ protocol CameraScreenModel: ObservableObject {
     var flashSupported: Bool { get }
     var rawEnabled: Bool { get }
     var rawStatusMessage: String? { get }
+    var autoMacroEnabled: Bool { get }
+    var autoMacroSupported: Bool { get }
+    var showsAutoMacro: Bool { get }
     var isWaitingForShutter: Bool { get }
     var exposureBias: Float { get }
     var exposureRange: ClosedRange<Float> { get }
@@ -77,6 +80,8 @@ protocol CameraScreenModel: ObservableObject {
     func toggleFlash()
     func shutter()
     func setRawEnabled(_ enabled: Bool)
+    func setAutoMacroEnabled(_ enabled: Bool)
+    func skipMacroForNextPhoto()
     func setDrawEnabled(_ enabled: Bool)
     func rollDraw()
     func setExposureEnabled(_ enabled: Bool)
