@@ -12,6 +12,95 @@ import UniformTypeIdentifiers
 #endif
 
 final class MonoCameraTests: XCTestCase, @unchecked Sendable {
+    func testRollingShutterAppliesSpeedChangesBetweenVideoFrames() throws {
+        var scan = RollingShutterAccumulator(duration: 2, orientation: .portrait)
+        let first = try rollingFrame(width: 1, height: 16, values: Array(1...16))
+        let second = try rollingFrame(width: 1, height: 16, values: Array(33...48))
+        let third = try rollingFrame(width: 1, height: 16, values: Array(65...80))
+        let fourth = try rollingFrame(width: 1, height: 16, values: Array(97...112))
+
+        XCTAssertEqual(scan.append(first, at: 0), .accepted)
+        scan.setSpeed(4, at: 0.375)
+        XCTAssertEqual(scan.append(second, at: 0.25), .accepted)
+        XCTAssertEqual(scan.progress, 2.0 / 16)
+        scan.setSpeed(0.5, at: 0.625)
+        scan.setSpeed(2, at: 0.875)
+        XCTAssertEqual(scan.append(third, at: 0.5), .accepted)
+        XCTAssertEqual(scan.progress, 7.0 / 16)
+        XCTAssertEqual(scan.append(fourth, at: 0.75), .accepted)
+        XCTAssertEqual(scan.progress, 12.0 / 16)
+        XCTAssertEqual(scan.append(first, at: 1.125), .limit)
+
+        let image = try XCTUnwrap(scan.image)
+        XCTAssertEqual(image.image().extent.size, CGSize(width: 1, height: 16))
+        XCTAssertEqual(rollingValues(in: image), [1, 2, 35, 36, 37, 38, 39, 72, 73, 74, 75, 76, 109, 110, 111, 112])
+    }
+
+    func testRollingShutterChangesBeforeFirstFrameAndAfterAnOlderTimestamp() throws {
+        var scan = RollingShutterAccumulator(duration: 1, orientation: .portrait)
+        let buffer = try rollingFrame(width: 1, height: 16, values: Array(1...16))
+        scan.setSpeed(0.5, at: 9)
+        XCTAssertEqual(scan.append(buffer, at: 10), .accepted)
+        XCTAssertEqual(scan.append(buffer, at: 10.25), .accepted)
+        XCTAssertEqual(scan.progress, 2.0 / 16)
+
+        scan.setSpeed(2, at: 10.125)
+        XCTAssertEqual(scan.append(buffer, at: 10.5), .accepted)
+        XCTAssertEqual(scan.progress, 10.0 / 16)
+        XCTAssertEqual(scan.append(buffer, at: 10.6875), .limit)
+    }
+
+    func testRollingShutterFinishesAtOppositeEdgeAtBothSpeedLimits() throws {
+        let buffer = try rollingFrame(width: 2, height: 4, values: [1, 2, 3, 4, 5, 6, 7, 8])
+        var fast = RollingShutterAccumulator(duration: 0.5, orientation: .portrait, speed: 4)
+        XCTAssertEqual(fast.append(buffer, at: 0), .accepted)
+        XCTAssertEqual(fast.append(buffer, at: 0.0625), .accepted)
+        XCTAssertEqual(fast.append(buffer, at: 0.125), .limit)
+
+        var slow = RollingShutterAccumulator(duration: 120, orientation: .portrait, speed: 0.25)
+        for frame in 0..<960 {
+            XCTAssertEqual(slow.append(buffer, at: Double(frame) * 0.5), .accepted)
+        }
+        XCTAssertEqual(slow.append(buffer, at: 480), .limit)
+        XCTAssertEqual(slow.image?.columns.count, fast.image?.columns.count)
+    }
+
+    func testRollingShutterStartsAtRememberedSpeed() throws {
+        let name = "MonoCameraTests.RollingShutter.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertEqual(RollingShutterSpeed.remembered(in: defaults), 1)
+        RollingShutterSpeed.remember(4, in: defaults)
+
+        let reopened = try XCTUnwrap(UserDefaults(suiteName: name))
+        let speed = RollingShutterSpeed.remembered(in: reopened)
+        XCTAssertEqual(speed, 4)
+        var next = RollingShutterAccumulator(duration: 1, orientation: .portrait, speed: speed)
+        let buffer = try rollingFrame(width: 2, height: 4, values: [1, 2, 3, 4, 5, 6, 7, 8])
+        XCTAssertEqual(next.append(buffer, at: 0), .accepted)
+        XCTAssertEqual(next.append(buffer, at: 0.25), .limit)
+    }
+
+    func testRollingShutterRestoresLegacyWaveModeAndSpeed() throws {
+        let name = "MonoCameraTests.RollingShutter.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(0.75, forKey: "camera.waveShutterSpeed")
+
+        XCTAssertEqual(CameraCaptureMode(persistedValue: "waveShutter"), .rollingShutter)
+        XCTAssertEqual(CameraCaptureMode(persistedValue: "rollingShutter"), .rollingShutter)
+        XCTAssertEqual(CameraCaptureMode.allCases.map(\.rawValue), ["photo", "doubleExposure", "slitScan", "rollingShutter"])
+        XCTAssertEqual(RollingShutterSpeed.remembered(in: defaults), 0.75)
+    }
+
+    func testRollingShutterSpeedCanBeSetBeforeAndDuringCapture() {
+        XCTAssertTrue(SlitScanPhase.idle.allowsSpeedAdjustment)
+        XCTAssertTrue(SlitScanPhase.waiting.allowsSpeedAdjustment)
+        XCTAssertTrue(SlitScanPhase.recording.allowsSpeedAdjustment)
+        XCTAssertFalse(SlitScanPhase.finishing.allowsSpeedAdjustment)
+        XCTAssertFalse(SlitScanPhase.saving.allowsSpeedAdjustment)
+    }
+
     func testRollingShutterUsesSpatialBandsFromPreviousRealFrames() throws {
         var scan = RollingShutterAccumulator(duration: 1, orientation: .portrait)
         let first = try rollingFrame(width: 2, height: 4, values: [10, 11, 20, 21, 30, 31, 40, 41])

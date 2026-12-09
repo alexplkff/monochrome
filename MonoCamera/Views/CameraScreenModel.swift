@@ -46,6 +46,7 @@ protocol CameraScreenModel: ObservableObject {
     var slitElapsed: TimeInterval { get }
     var rollingShutterProgress: Double { get }
     var rollingShutterDuration: TimeInterval { get }
+    var rollingShutterSpeed: Double { get }
     var slitFrameRate: SlitScanFrameRate { get }
     var supportedSlitFrameRates: [SlitScanFrameRate] { get }
     var slitTorchSupported: Bool { get }
@@ -102,6 +103,7 @@ protocol CameraScreenModel: ObservableObject {
     func setCaptureMode(_ mode: CameraCaptureMode)
     func setSlitFrameRate(_ rate: SlitScanFrameRate)
     func setRollingShutterDuration(_ duration: TimeInterval)
+    func setRollingShutterSpeed(_ speed: Double)
     func retrySlitSave()
     func discardSlitDraft()
     func updateExposureSettings(_ update: (inout DoubleExposureSettings) -> Void)

@@ -74,6 +74,7 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var slitElapsed: TimeInterval = 0
     @Published private(set) var rollingShutterProgress: Double = 0
     @Published private(set) var rollingShutterDuration: TimeInterval
+    @Published private(set) var rollingShutterSpeed: Double
     @Published private(set) var supportedSlitFrameRates: [SlitScanFrameRate] = [.automatic]
     @Published private var selectedSlitFrameRate: SlitScanFrameRate
     @Published private(set) var slitTorchSupported = false
@@ -189,11 +190,13 @@ final class CameraViewModel: ObservableObject {
 
     init() {
         let defaults = UserDefaults.standard
-        self.captureMode = defaults.string(forKey: Self.captureModeKey).flatMap(CameraCaptureMode.init(rawValue:)) ?? .photo
+        let savedMode = defaults.string(forKey: Self.captureModeKey)
+        self.captureMode = savedMode.flatMap(CameraCaptureMode.init(persistedValue:)) ?? .photo
         self.selectedSlitFrameRate = SlitScanFrameRate(rawValue: defaults.integer(forKey: Self.slitFrameRateKey))
             ?? .automatic
         let savedDuration = defaults.object(forKey: Self.rollingShutterDurationKey) as? NSNumber
         self.rollingShutterDuration = RollingShutterTiming.duration(savedDuration?.doubleValue ?? RollingShutterTiming.initial)
+        self.rollingShutterSpeed = RollingShutterSpeed.remembered(in: defaults)
         self.rawEnabled = defaults.bool(forKey: Self.rawPreferenceKey)
         self.autoMacroEnabled = defaults.bool(forKey: Self.autoMacroPreferenceKey)
         self.drawEnabled = defaults.bool(forKey: "camera.drawEnabled")
@@ -356,6 +359,15 @@ final class CameraViewModel: ObservableObject {
         guard captureMode == .rollingShutter, !slitPhase.locksCamera else { return }
         rollingShutterDuration = RollingShutterTiming.duration(duration)
         UserDefaults.standard.set(rollingShutterDuration, forKey: Self.rollingShutterDurationKey)
+    }
+
+    func setRollingShutterSpeed(_ value: Double) {
+        guard captureMode == .rollingShutter, slitPhase.allowsSpeedAdjustment else { return }
+        let speed = RollingShutterSpeed.clamped(value)
+        guard rollingShutterSpeed != speed else { return }
+        rollingShutterSpeed = speed
+        RollingShutterSpeed.remember(speed, in: .standard)
+        if slitPhase == .recording { controller?.setRollingShutterSpeed(speed) }
     }
 
     private func commitCaptureMode(_ mode: CameraCaptureMode) {
@@ -958,7 +970,7 @@ final class CameraViewModel: ObservableObject {
         if captureMode == .rollingShutter {
             updatePhotoOrientation()
             let orientation = RollingShutterOrientation(rawValue: Int(photoRotationAngle)) ?? .portrait
-            capture = .rolling(duration: rollingShutterDuration, orientation: orientation)
+            capture = .rolling(duration: rollingShutterDuration, orientation: orientation, speed: rollingShutterSpeed)
         } else {
             capture = .fixed(slitFrameRate)
         }
