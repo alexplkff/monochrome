@@ -12,6 +12,248 @@ import UniformTypeIdentifiers
 #endif
 
 final class MonoCameraTests: XCTestCase, @unchecked Sendable {
+    func testRollingShutterUsesSpatialBandsFromPreviousRealFrames() throws {
+        var scan = RollingShutterAccumulator(duration: 1, orientation: .portrait)
+        let first = try rollingFrame(width: 2, height: 4, values: [10, 11, 20, 21, 30, 31, 40, 41])
+        let second = try rollingFrame(width: 2, height: 4, values: [50, 51, 60, 61, 70, 71, 80, 81])
+        let third = try rollingFrame(width: 2, height: 4, values: [90, 91, 100, 101, 110, 111, 120, 121])
+
+        XCTAssertEqual(scan.append(first, at: 10), .accepted)
+        XCTAssertEqual(scan.append(second, at: 10.4), .accepted)
+        let partial = try XCTUnwrap(scan.image)
+        XCTAssertEqual(partial.image().extent.size, CGSize(width: 2, height: 2))
+        XCTAssertEqual(scan.progress, 0.5)
+        XCTAssertEqual(scan.append(third, at: 10.75), .accepted)
+        XCTAssertEqual(scan.append(first, at: 11), .limit)
+
+        let full = try XCTUnwrap(scan.image)
+        XCTAssertEqual(full.image().extent.size, CGSize(width: 2, height: 4))
+        XCTAssertEqual(scan.progress, 1)
+        XCTAssertEqual(rollingValues(in: full), [10, 11, 20, 21, 70, 71, 120, 121])
+    }
+
+    func testRollingShutterStartsOppositeShutterInEachOrientation() throws {
+        let buffer = try rollingFrame(width: 2, height: 4, values: [16, 32, 48, 64, 80, 96, 112, 128])
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = CIContext(options: [.useSoftwareRenderer: true, .workingColorSpace: space])
+        let cases: [(RollingShutterOrientation, CGSize, [UInt8])] = [
+            (.portrait, CGSize(width: 2, height: 4), [16, 32, 112, 128]),
+            (.shutterRight, CGSize(width: 4, height: 2), [32, 128, 16, 112]),
+            (.shutterLeft, CGSize(width: 4, height: 2), [112, 16, 128, 32]),
+            (.portraitUpsideDown, CGSize(width: 2, height: 4), [128, 112, 32, 16])
+        ]
+
+        for (orientation, size, corners) in cases {
+            var scan = RollingShutterAccumulator(duration: 0.5, orientation: orientation)
+            XCTAssertEqual(scan.append(buffer, at: 0), .accepted)
+            XCTAssertEqual(scan.append(buffer, at: 0.5), .limit)
+            let image = try XCTUnwrap(scan.image).image()
+            XCTAssertEqual(image.extent, CGRect(origin: .zero, size: size), "\(orientation)")
+            let right = size.width - 1
+            let top = size.height - 1
+            let positions: [(CGFloat, CGFloat)] = [(0, top), (right, top), (0, 0), (right, 0)]
+            let samples = positions.map { x, y -> UInt8 in
+                var pixel = [UInt8](repeating: 0, count: 4)
+                context.render(image, toBitmap: &pixel, rowBytes: 4,
+                               bounds: CGRect(x: x, y: y, width: 1, height: 1), format: .RGBA8, colorSpace: space)
+                return pixel[0]
+            }
+            XCTAssertEqual(samples, corners, "\(orientation)")
+        }
+    }
+
+    func testRollingShutterUsesPortraitCoordinatesForUnrotatedVideo() throws {
+        let buffer = try rollingFrame(width: 4, height: 2, values: [1, 2, 3, 4, 5, 6, 7, 8])
+        var scan = RollingShutterAccumulator(duration: 0.5, orientation: .portrait)
+        XCTAssertEqual(scan.append(buffer, at: 0), .accepted)
+        XCTAssertEqual(scan.append(buffer, at: 0.5), .limit)
+        let image = try XCTUnwrap(scan.image)
+        XCTAssertEqual(rollingValues(in: image), [5, 1, 6, 2, 7, 3, 8, 4])
+    }
+
+    func testRollingShutterSurvivesMaximumDurationAndInterruptsOnLongGap() throws {
+        let buffer = try rollingFrame(width: 2, height: 4, values: [1, 2, 3, 4, 5, 6, 7, 8])
+        var full = RollingShutterAccumulator(duration: 120, orientation: .shutterRight)
+        for frame in 0..<(120 * 30) {
+            XCTAssertEqual(full.append(buffer, at: Double(frame) / 30), .accepted)
+        }
+        XCTAssertEqual(full.append(buffer, at: 120), .limit)
+        XCTAssertEqual(full.image?.image().extent.size, CGSize(width: 4, height: 2))
+        XCTAssertEqual(full.image?.columns.count, 2 * 4 * 4)
+
+        var interrupted = RollingShutterAccumulator(duration: 1, orientation: .portrait)
+        XCTAssertEqual(interrupted.append(buffer, at: 0), .accepted)
+        XCTAssertEqual(interrupted.append(buffer, at: 0.3), .accepted)
+        XCTAssertEqual(interrupted.append(buffer, at: 1), .interrupted)
+        XCTAssertEqual(interrupted.image?.image().extent.size, CGSize(width: 2, height: 2))
+    }
+
+    func testRollingShutterDraftRetainsOrientationAfterRelaunch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let buffer = try rollingFrame(width: 2, height: 4, values: [1, 2, 3, 4, 5, 6, 7, 8])
+        var scan = RollingShutterAccumulator(duration: 1, orientation: .shutterLeft)
+        XCTAssertEqual(scan.append(buffer, at: 0), .accepted)
+        XCTAssertEqual(scan.append(buffer, at: 0.25), .accepted)
+        let image = try XCTUnwrap(scan.image)
+        let draft = SlitScanDraft(id: UUID(), image: image, parameters: .initialAA, grainSeed: 34, wasInterrupted: true)
+        try await SlitScanStore(directory: directory).persist(draft)
+
+        let loaded = try await SlitScanStore(directory: directory).load()
+        let (restored, state) = try XCTUnwrap(loaded)
+        XCTAssertEqual(state, .pending)
+        XCTAssertEqual(restored.id, draft.id)
+        XCTAssertEqual(restored.image.rollingOrientation, .shutterLeft)
+        XCTAssertEqual(restored.image.image().extent.size, CGSize(width: 1, height: 2))
+        XCTAssertEqual(rollingValues(in: restored.image), [1, 2])
+    }
+
+    private func rollingFrame(width: Int, height: Int, values: [UInt8]) throws -> CVPixelBuffer {
+        var pixelBuffer: CVPixelBuffer?
+        let result = CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &pixelBuffer)
+        XCTAssertEqual(result, kCVReturnSuccess)
+        let buffer = try XCTUnwrap(pixelBuffer)
+        XCTAssertEqual(CVPixelBufferLockBaseAddress(buffer, []), kCVReturnSuccess)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        for y in 0..<height {
+            for x in 0..<width {
+                let value = UInt32(values[y * width + x])
+                let pixel = 0xFF000000 | value * 0x010101
+                base.storeBytes(of: pixel, toByteOffset: y * stride + x * 4, as: UInt32.self)
+            }
+        }
+        return buffer
+    }
+
+    private func rollingValues(in image: SlitScanImage) -> [UInt8] {
+        stride(from: 0, to: image.columns.count, by: 4).map { image.columns[$0] }
+    }
+
+    func testSlitScanUsesTimestampSpacingAndStopsAtLongGap() throws {
+        var scan = SlitScanAccumulator(pixelsPerSecond: 4, maximumDuration: 10,
+                                       interruptionThreshold: 1)
+        let first = Data([10, 20, 30, 255])
+        let second = Data([40, 50, 60, 255])
+        XCTAssertEqual(scan.append(first, at: 100), .accepted)
+        XCTAssertEqual(scan.append(second, at: 100.75), .accepted)
+        XCTAssertEqual(scan.append(first, at: 101.75), .interrupted)
+        let image = try XCTUnwrap(scan.image)
+        XCTAssertEqual(image.height, 1)
+        XCTAssertEqual(image.width, 4)
+        XCTAssertEqual(image.columns, first + first + first + second)
+    }
+
+    func testSlitScanPreservesOneColumnAndStopsAtConfiguredDuration() throws {
+        var scan = SlitScanAccumulator(pixelsPerSecond: 4, maximumDuration: 0.75)
+        let column = Data([10, 20, 30, 255])
+        XCTAssertNil(scan.image)
+        XCTAssertEqual(scan.append(column, at: 5), .accepted)
+        XCTAssertEqual(scan.image?.width, 1)
+        XCTAssertEqual(scan.append(column, at: 5.5), .accepted)
+        XCTAssertEqual(scan.append(column, at: 5.75), .limit)
+        XCTAssertEqual(scan.image?.width, 3)
+        XCTAssertEqual(scan.image?.columns.count, 12)
+    }
+
+    func testSlitScanLongDurationContinuesPastPreviousBufferLimit() {
+        var scan = SlitScanAccumulator(maximumDuration: 600)
+        let column = Data(repeating: 80, count: 1706 * 4)
+        for frame in 0...(32 * 30) {
+            let time = Double(frame) / 30
+            guard scan.append(column, at: time) == .accepted else {
+                return XCTFail("A 600-second scan stopped at \(time) seconds")
+            }
+        }
+        XCTAssertEqual(scan.image?.width, 1921)
+    }
+
+    func testSlitScanFrameRateControlsWidthWithoutChangingDuration() {
+        let column = Data([10, 20, 30, 255])
+        let ratesAndWidths: [(SlitScanFrameRate, Int)] = [
+            (.automatic, 120), (.fps15, 30), (.fps30, 60), (.fps120, 240)
+        ]
+        for (rate, expectedWidth) in ratesAndWidths {
+            var scan = SlitScanAccumulator(pixelsPerSecond: rate.pixelsPerSecond, maximumDuration: 2)
+            for frame in 0..<120 {
+                XCTAssertEqual(scan.append(column, at: Double(frame) / 60), .accepted)
+            }
+            XCTAssertEqual(scan.append(column, at: 2), .limit)
+            XCTAssertEqual(scan.image?.width, expectedWidth)
+        }
+    }
+
+    func testSlitScanAt120FPSKeepsTenMinutesWithinJPEGWidth() {
+        let column = Data([10, 20, 30, 255])
+        var scan = SlitScanAccumulator(pixelsPerSecond: SlitScanFrameRate.fps120.pixelsPerSecond,
+                                       maximumDuration: 600)
+        for frame in 0..<(600 * 30) {
+            XCTAssertEqual(scan.append(column, at: Double(frame) / 30), .accepted)
+        }
+        XCTAssertEqual(scan.append(column, at: 600), .limit)
+        XCTAssertEqual(scan.image?.width, SlitScanConfiguration.maximumJPEGWidth)
+    }
+
+    func testSlitScanCenterColumnMatchesPortraitPreviewRotation() throws {
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = CIContext(options: [.useSoftwareRenderer: true, .workingColorSpace: colorSpace])
+        for (width, height) in [(2, 4), (4, 2)] {
+            var pixelBuffer: CVPixelBuffer?
+            XCTAssertEqual(CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA,
+                                               nil, &pixelBuffer), kCVReturnSuccess)
+            let buffer = try XCTUnwrap(pixelBuffer)
+            XCTAssertEqual(CVPixelBufferLockBaseAddress(buffer, []), kCVReturnSuccess)
+            let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
+            let stride = CVPixelBufferGetBytesPerRow(buffer)
+            for y in 0..<height {
+                for x in 0..<width {
+                    let pixel = UInt32(0xFF000000) | UInt32(15 + (y * width + x) * 22)
+                    base.storeBytes(of: pixel, toByteOffset: y * stride + x * 4, as: UInt32.self)
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+
+            let preview = DoubleExposureCompositor.portraitFrame(CIImage(cvPixelBuffer: buffer,
+                                                                         options: [.colorSpace: colorSpace]))
+            let expectedBounds = CGRect(x: Int(preview.extent.width) / 2, y: 0, width: 1, height: max(width, height))
+            let column = try XCTUnwrap(SlitScanImage.centerColumn(of: buffer))
+            let actual = SlitScanImage(height: max(width, height), columns: column).image()
+            var expectedBytes = Data(count: column.count)
+            var actualBytes = Data(count: column.count)
+            expectedBytes.withUnsafeMutableBytes {
+                context.render(preview, toBitmap: $0.baseAddress!, rowBytes: 4, bounds: expectedBounds,
+                               format: .BGRA8, colorSpace: colorSpace)
+            }
+            actualBytes.withUnsafeMutableBytes {
+                context.render(actual, toBitmap: $0.baseAddress!, rowBytes: 4, bounds: actual.extent,
+                               format: .BGRA8, colorSpace: colorSpace)
+            }
+            XCTAssertEqual(actualBytes, expectedBytes)
+        }
+    }
+
+    func testSlitScanDraftSurvivesStoreRelaunch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let draft = SlitScanDraft(id: UUID(), image: SlitScanImage(height: 1, columns: Data([1, 2, 3, 255])),
+                                  parameters: .initialAA, grainSeed: 803, wasInterrupted: true)
+        try await SlitScanStore(directory: directory).persist(draft)
+
+        let reopened = SlitScanStore(directory: directory)
+        let loaded = try await reopened.load()
+        let (restored, state) = try XCTUnwrap(loaded)
+        XCTAssertEqual(state, .pending)
+        XCTAssertEqual(restored.id, draft.id)
+        XCTAssertEqual(restored.image.columns, draft.image.columns)
+        XCTAssertEqual(restored.parameters, draft.parameters)
+        XCTAssertEqual(restored.grainSeed, draft.grainSeed)
+        XCTAssertTrue(restored.wasInterrupted)
+        try await reopened.discard()
+        let discarded = try await SlitScanStore(directory: directory).load()
+        XCTAssertNil(discarded)
+    }
+
     func testLUTSelectionPersistsIndependentToneEditsAndRestoresManualTone() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

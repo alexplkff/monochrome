@@ -33,7 +33,22 @@ final class CameraDesignModel: CameraScreenModel {
     @Published var showsError = false
     @Published private var autoExposureBias: Float = 0
     @Published private(set) var selectedLens: CameraLensSelection = .wide
-    @Published private(set) var exposureEnabled = false
+    @Published private(set) var captureMode: CameraCaptureMode = .photo
+    var exposureEnabled: Bool { captureMode == .doubleExposure }
+    let canChangeCaptureMode = true
+    let slitPhase: SlitScanPhase = .idle
+    let slitPreview: CGImage? = nil
+    let slitFrameSize: CGSize? = nil
+    let slitElapsed: TimeInterval = 0
+    let rollingShutterProgress: Double = 0
+    @Published private(set) var rollingShutterDuration = RollingShutterTiming.initial
+    @Published private(set) var slitFrameRate: SlitScanFrameRate = .automatic
+    let supportedSlitFrameRates = SlitScanFrameRate.allCases
+    let slitTorchSupported = true
+    let slitTorchAvailable = true
+    let slitTorchActive = false
+    let slitReviewMessage: String? = nil
+    let slitReviewButtonTitle = "Сохранить"
     @Published private(set) var exposureSettings = DoubleExposureSettings()
     @Published private(set) var hasExposureFirst = false
     @Published var exposureControlsVisible = false
@@ -97,7 +112,7 @@ final class CameraDesignModel: CameraScreenModel {
 
     init(scene: CameraPreviewScene = .camera) {
         if scene == .doubleExposure {
-            exposureEnabled = true
+            captureMode = .doubleExposure
             hasExposureFirst = true
         }
         draft.grain.strength = 50
@@ -252,7 +267,11 @@ final class CameraDesignModel: CameraScreenModel {
             hasExposureFirst.toggle()
         }
     }
-    func setExposureEnabled(_ enabled: Bool) { exposureEnabled = enabled }
+    func setCaptureMode(_ mode: CameraCaptureMode) { captureMode = mode }
+    func setSlitFrameRate(_ rate: SlitScanFrameRate) { slitFrameRate = rate }
+    func setRollingShutterDuration(_ duration: TimeInterval) { rollingShutterDuration = duration }
+    func retrySlitSave() {}
+    func discardSlitDraft() {}
     func updateExposureSettings(_ update: (inout DoubleExposureSettings) -> Void) { update(&exposureSettings) }
     func importExposureFirst(_ data: Data) async { hasExposureFirst = true }
 

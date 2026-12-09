@@ -30,7 +30,7 @@ struct FocusPointMapper {
                        y: imageRect.minY + (portrait ? x : y) * imageRect.height)
     }
 
-    private static func imageRect(previewSize: CGSize, frameSize: CGSize) -> CGRect? {
+    static func imageRect(previewSize: CGSize, frameSize: CGSize) -> CGRect? {
         guard previewSize.width > 0, previewSize.height > 0,
               frameSize.width > 0, frameSize.height > 0 else { return nil }
         let scale = min(previewSize.width / frameSize.width, previewSize.height / frameSize.height)
@@ -52,6 +52,8 @@ enum CameraError: LocalizedError, Sendable {
     case libraryPermissionDenied
     case saveFailed
     case profileSaveFailed
+    case slitDraftSaveFailed
+    case slitFrameRateUnavailable
     case exposureQueueFull
 
     var errorDescription: String? {
@@ -65,6 +67,8 @@ enum CameraError: LocalizedError, Sendable {
         case .libraryPermissionDenied: "Разрешите добавление фото в медиатеку."
         case .saveFailed: "Не удалось сохранить снимки в Фото."
         case .profileSaveFailed: "Не удалось сохранить изменения профиля. Попробуйте снова."
+        case .slitDraftSaveFailed: "Не удалось сохранить щелевой снимок в приложении. Освободите место и повторите сохранение."
+        case .slitFrameRateUnavailable: "Эта частота кадров недоступна для активного объектива. Выберите другую частоту."
         case .exposureQueueFull: "Завершите или повторите сохранение предыдущих композиций."
         }
     }

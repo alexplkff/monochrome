@@ -13,6 +13,7 @@ let package = Package(
                 sources: ["Filters/CameraDraw.swift", "Filters/FilterParameters.swift", "Filters/FilterEngine.swift", "Filters/FilmGrainFilter.swift",
                           "Filters/DoubleExposure.swift", "Filters/CubeLUT.swift", "Filters/ViewfinderClipping.swift", "Storage/DoubleExposureStore.swift",
                           "Presets/PresetRepository.swift", "Camera/CameraError.swift", "Camera/CameraLens.swift",
+                          "Camera/SlitScan.swift", "Camera/RollingShutter.swift", "Storage/SlitScanStore.swift",
                           "Storage/PhotoProcessingQueue.swift", "Storage/PhotoLibraryService.swift"]),
         .testTarget(name: "MonoCameraCoreTests", dependencies: ["MonoCameraCore"],
                     path: "MonoCameraTests")

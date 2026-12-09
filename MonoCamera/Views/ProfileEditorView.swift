@@ -54,14 +54,16 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
                         .tint(CameraUIStyle.Palette.foreground)
                     }
                     .font(CameraUIStyle.Typography.body)
+                    .disabled(model.usesSlitCapture)
                     Toggle("Вспышка", isOn: $model.shootingSettings.flashEnabled)
                         .toggleStyle(MonochromeToggleStyle())
                         .font(CameraUIStyle.Typography.body)
+                        .disabled(model.usesSlitCapture)
                     shutterDelayControls
                     Toggle("Подсветка светов и теней", isOn: $model.shootingSettings.clippingPreviewEnabled)
                         .toggleStyle(MonochromeToggleStyle())
                         .font(CameraUIStyle.Typography.body)
-                    if !model.draft.usesColorLUT {
+                    if !model.displayDraft.usesColorLUT {
                         FilmGrainControls(
                             settings: model.draft.grain,
                             previewEnabled: Binding(get: { model.shootingSettings.grainPreviewEnabled },
@@ -73,9 +75,9 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
                     }
                     Divider().padding(.vertical, CameraUIStyle.Editor.sectionInset)
                     lutControls
-                    ProfileLevelsView(parameters: model.draft, histogram: model.histogram, levelChannel: $levelChannel,
+                    ProfileLevelsView(parameters: model.displayDraft, histogram: model.histogram, levelChannel: $levelChannel,
                                       display: $levelsDisplay, onUpdate: model.updateLevels, liveFrame: liveFrame)
-                    if !model.draft.usesColorLUT {
+                    if !model.displayDraft.usesColorLUT {
                         Divider().padding(.vertical, CameraUIStyle.Editor.sectionInset)
                         editorSlider("RED", value: model.draft.redWeight, range: 0...1) { model.updateWeight(0, value: $0) }
                         editorSlider("GREEN", value: model.draft.greenWeight, range: 0...1) { model.updateWeight(1, value: $0) }
@@ -184,10 +186,11 @@ struct LUTLibraryView<Model: CameraScreenModel>: View {
                         do { try model.setLUTColorEnabled(!model.draft.usesColorLUT) }
                         catch { errorMessage = error.localizedDescription }
                     } label: {
-                        Label("В цвете", systemImage: model.draft.usesColorLUT ? "checkmark.circle.fill" : "circle")
+                        Label("В цвете", systemImage: model.displayDraft.usesColorLUT ? "checkmark.circle.fill" : "circle")
                     }
-                    .accessibilityValue(model.draft.usesColorLUT ? "Включено" : "Выключено")
-                    .disabled(model.draft.lut == nil || model.drawSummary != nil || model.isApplyingDraw)
+                    .accessibilityValue(model.usesSlitCapture ? "Недоступно" :
+                        model.displayDraft.usesColorLUT ? "Включено" : "Выключено")
+                    .disabled(model.usesSlitCapture || model.draft.lut == nil || model.drawSummary != nil || model.isApplyingDraw)
                     Spacer()
                     Button("Импорт", systemImage: "folder") { showsImporter = true }
                 }

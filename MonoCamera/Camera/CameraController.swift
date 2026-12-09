@@ -29,6 +29,119 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         let rawDNG: Data?
     }
 
+    enum SlitCapture: Sendable {
+        case fixed(SlitScanFrameRate)
+        case rolling(duration: TimeInterval, orientation: RollingShutterOrientation)
+
+        var frameRate: SlitScanFrameRate {
+            if case .fixed(let rate) = self { return rate }
+            return .automatic
+        }
+    }
+
+    private struct SlitScanLocks {
+        let device: AVCaptureDevice
+        let focus: AVCaptureDevice.FocusMode
+        let exposure: AVCaptureDevice.ExposureMode
+        let frameTiming: SlitScanFrameTiming?
+        let photoPreset: AVCaptureSession.Preset?
+        let zoomFactor: CGFloat
+        let restoresPortraitRotation: Bool
+    }
+
+    private struct SlitScanVideoFormat {
+        let device: AVCaptureDevice
+        let format: AVCaptureDevice.Format
+        let frameDuration: CMTime
+        let zoomFactor: Double
+    }
+
+    private struct SlitScanFrameTiming {
+        let format: AVCaptureDevice.Format
+        let minimum: CMTime
+        let maximum: CMTime
+        let usesAutomaticFrameRate: Bool
+
+        init(device: AVCaptureDevice) {
+            format = device.activeFormat
+            minimum = device.activeVideoMinFrameDuration
+            maximum = device.activeVideoMaxFrameDuration
+            if #available(iOS 18.0, *) {
+                usesAutomaticFrameRate = device.isAutoVideoFrameRateEnabled
+            } else {
+                usesAutomaticFrameRate = false
+            }
+        }
+
+        static func set(on device: AVCaptureDevice, minimum: CMTime, maximum: CMTime) {
+            // Widen the current range first when the new range is entirely below it.
+            if maximum.isNumeric, device.activeVideoMinFrameDuration.isNumeric,
+               maximum < device.activeVideoMinFrameDuration {
+                device.activeVideoMinFrameDuration = minimum
+                device.activeVideoMaxFrameDuration = maximum
+            } else {
+                device.activeVideoMaxFrameDuration = maximum
+                device.activeVideoMinFrameDuration = minimum
+            }
+        }
+
+        func restore(on device: AVCaptureDevice) {
+            // AVFoundation resets the durations when it selects another format.
+            guard device.activeFormat === format else { return }
+            if #available(iOS 18.0, *), usesAutomaticFrameRate {
+                device.isAutoVideoFrameRateEnabled = true
+            } else {
+                Self.set(on: device, minimum: minimum, maximum: maximum)
+            }
+        }
+    }
+
+    private final class SlitScanRecording {
+        var fixedScan: SlitScanAccumulator?
+        var rollingScan: RollingShutterAccumulator?
+        var lastArrival = ProcessInfo.processInfo.systemUptime
+        var lastPreview: TimeInterval = -.infinity
+        var lastProgress: TimeInterval = -.infinity
+        let earliestTime: CMTime
+        let parameters: FilterParameters
+        let progress: @MainActor @Sendable (Double, TimeInterval) -> Void
+        let preview: @MainActor @Sendable (CGImage, TimeInterval) -> Void
+        let finish: @MainActor @Sendable (SlitScanImage?, SlitScanEnd, CameraError?) -> Void
+        var timer: DispatchSourceTimer?
+
+        var firstTime: TimeInterval? { fixedScan?.firstTime ?? rollingScan?.firstTime }
+        var image: SlitScanImage? { fixedScan?.image ?? rollingScan?.image }
+
+        init(earliestTime: CMTime, parameters: FilterParameters, capture: SlitCapture,
+             progress: @escaping @MainActor @Sendable (Double, TimeInterval) -> Void,
+             preview: @escaping @MainActor @Sendable (CGImage, TimeInterval) -> Void,
+             finish: @escaping @MainActor @Sendable (SlitScanImage?, SlitScanEnd, CameraError?) -> Void) {
+            self.earliestTime = earliestTime
+            self.parameters = parameters
+            switch capture {
+            case .fixed(let rate): fixedScan = SlitScanAccumulator(pixelsPerSecond: rate.pixelsPerSecond)
+            case let .rolling(duration, orientation):
+                rollingScan = RollingShutterAccumulator(duration: duration, orientation: orientation)
+            }
+            self.progress = progress
+            self.preview = preview
+            self.finish = finish
+        }
+
+        func append(_ buffer: CVPixelBuffer, at time: TimeInterval) -> SlitScanAccumulator.AppendResult {
+            if firstTime == nil,
+               let attachments = CVBufferCopyAttachments(buffer, .shouldPropagate),
+               let colorSpace = CVImageBufferCreateColorSpaceFromAttachments(attachments),
+               let profile = colorSpace.takeRetainedValue().copyICCData() {
+                fixedScan?.colorProfile = profile as Data
+                rollingScan?.colorProfile = profile as Data
+            }
+            if let result = rollingScan?.append(buffer, at: time) { return result }
+            guard let column = SlitScanImage.centerColumn(of: buffer) else { return .ignored }
+            return fixedScan?.append(column, at: time) ?? .ignored
+        }
+    }
+
     private struct MacroCamera {
         let device: AVCaptureDevice
         let ultraWide: AVCaptureDevice
@@ -39,6 +152,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private let photoOutput = AVCapturePhotoOutput()
     private let sessionQueue = DispatchQueue(label: "monocamera.session", qos: .userInitiated)
     private let videoQueue = DispatchQueue(label: "monocamera.video", qos: .userInteractive)
+    private let slitPreviewQueue = DispatchQueue(label: "monocamera.slit-preview", qos: .userInitiated)
     private let renderer: MetalPreviewRenderer
     private var captureDevice: AVCaptureDevice?
     private var captureInput: AVCaptureDeviceInput?
@@ -56,6 +170,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var captures: [Int64: PhotoDelegate] = [:]
     // Accessed on videoQueue. Nil means the profile editor is closed.
     private var histogramFrameIndex: Int?
+    // Recording state lives on videoQueue. Device changes remain on sessionQueue.
+    private var slitRecording: SlitScanRecording?
+    private var slitPreviewPending = false
+    private var lastVideoFrameSize: CGSize?
+    private var slitLocks: SlitScanLocks?
+    private var torchRequested = false
+    private weak var observedTorchDevice: AVCaptureDevice?
+    private var torchObservers: [NSKeyValueObservation] = []
     private var exposureLocked = false
     private var usesDrawExposure = false
     private var pendingDraw: (id: UUID, completion: (Result<Void, Error>) -> Void)?
@@ -73,6 +195,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     var onMacroAvailabilityChange: (@MainActor (Bool) -> Void)?
     var onMacroActiveChange: (@MainActor (Bool) -> Void)?
     var onHistogram: (([[Float]]) -> Void)?
+    var onTorchChange: (@MainActor (Bool, Bool, Bool) -> Void)?
+    var onVideoFrameSize: (@MainActor (CGSize) -> Void)?
+    var onVideoFrameRates: (@MainActor ([SlitScanFrameRate]) -> Void)?
     @MainActor private var pendingExposureUpdate: DispatchWorkItem?
 
     init(renderer: MetalPreviewRenderer) {
@@ -82,7 +207,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         observers.append(center.addObserver(forName: AVCaptureSession.wasInterruptedNotification,
                                             object: session, queue: nil) { [weak self] _ in
             DispatchQueue.main.async { self?.onStateChange?(false) }
-            self?.sessionQueue.async { [weak self] in self?.cancelPendingDraw() }
+            self?.sessionQueue.async { [weak self] in
+                self?.cancelPendingDraw()
+                self?.endSlitScanOnSessionQueue(.interrupted)
+            }
         })
         for name in [AVCaptureSession.interruptionEndedNotification, AVCaptureSession.runtimeErrorNotification] {
             observers.append(center.addObserver(forName: name, object: session, queue: nil) { [weak self] _ in
@@ -133,7 +261,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 return
             }
             self.updateMacroCamera(prepareMainOnly: true)
-            self.publishFlashSupport()
+            self.publishCaptureCapabilities()
             self.publishRawSupport()
             self.publishDrawExposureLimits()
             DispatchQueue.main.async { completion(self.session.isRunning ? nil : CameraError.unavailable) }
@@ -148,6 +276,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             self.pendingExposureRelock?.cancel()
             self.pendingExposureRelock = nil
             self.cancelPendingDraw()
+            self.endSlitScanOnSessionQueue(.interrupted)
+            self.restoreSlitScanLocks()
+            if self.torchRequested {
+                self.torchRequested = false
+                self.updateSlitTorch()
+            }
             if self.session.isRunning { self.session.stopRunning() }
             self.restoreAutomaticFocusAndExposure()
             self.publishMacroActive()
@@ -156,7 +290,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     func focusAndExpose(at point: CGPoint, lock: Bool, completion: @escaping (Error?) -> Void) {
         sessionQueue.async {
-            guard self.session.isRunning, let device = self.captureDevice else {
+            guard self.session.isRunning, self.slitLocks == nil, let device = self.captureDevice else {
                 DispatchQueue.main.async { completion(CameraError.unavailable) }
                 return
             }
@@ -214,7 +348,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     func setExposureBias(_ bias: Float, synchronizesCameraControl: Bool = true) {
         pendingExposureUpdate?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.usesDrawExposure, let device = self.captureDevice else { return }
+            guard let self, self.slitLocks == nil, !self.usesDrawExposure, let device = self.captureDevice else { return }
             let range = self.exposureRange(for: device)
             let value = min(range.upperBound, max(range.lowerBound, bias))
             if #available(iOS 18.0, *), synchronizesCameraControl,
@@ -231,7 +365,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                     device.exposureMode = .continuousAutoExposure
                     self.pendingExposureRelock?.cancel()
                     let relock = DispatchWorkItem { [weak self, weak device] in
-                        guard let self, let device, self.exposureLocked, !self.usesDrawExposure,
+                        guard let self, let device, self.slitLocks == nil, self.exposureLocked, !self.usesDrawExposure,
                               self.captureDevice === device else { return }
                         do {
                             try device.lockForConfiguration()
@@ -296,6 +430,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         sessionQueue.async {
             guard self.wantsRunning, self.configured else { return }
             self.cancelPendingDraw()
+            self.endSlitScanOnSessionQueue(.interrupted)
+            self.restoreSlitScanLocks()
+            guard self.configured else { return }
             if !self.session.isRunning {
                 self.configureAppleProRAW()
                 self.session.startRunning()
@@ -308,7 +445,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             }
             self.updateMacroCamera(prepareMainOnly: true)
             let ready = self.session.isRunning
-            self.publishFlashSupport()
+            self.publishCaptureCapabilities()
             self.publishRawSupport()
             self.publishDrawExposureLimits()
             DispatchQueue.main.async { self.onStateChange?(ready) }
@@ -319,9 +456,332 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         photoOutput.supportedFlashModes.contains(.on)
     }
 
-    private func publishFlashSupport() {
+    private func publishCaptureCapabilities() {
         let supported = supportsFlash
         DispatchQueue.main.async { self.onFlashSupportChange?(supported) }
+        observeTorch()
+        publishSlitFrameRates()
+    }
+
+    private func publishSlitFrameRates() {
+        guard slitLocks == nil else { return }
+        let rates = SlitScanFrameRate.allCases.filter { $0 == .automatic || slitScanVideoFormat(for: $0) != nil }
+        DispatchQueue.main.async { self.onVideoFrameRates?(rates) }
+    }
+
+    private func slitScanVideoFormat(for rate: SlitScanFrameRate) -> SlitScanVideoFormat? {
+        guard rate != .automatic, let device = captureDevice else { return nil }
+        let zoom = Double(device.videoZoomFactor)
+        let format = Self.slitScanVideoFormat(on: device, rate: rate, zoom: zoom)
+        if format?.format === device.activeFormat { return format }
+        guard isUsingMacroCamera, let macroCamera,
+              let primary = device.activePrimaryConstituent ?? devicesByLens[.wide] else { return format }
+        // Keep the sensor already in use when the virtual device omits a constituent's fast formats.
+        let primaryZoom = primary === macroCamera.ultraWide ? zoom : zoom / macroCamera.zoomFactor
+        return Self.slitScanVideoFormat(on: primary, rate: rate, zoom: max(1, primaryZoom)) ?? format
+    }
+
+    private static func slitScanVideoFormat(on device: AVCaptureDevice, rate: SlitScanFrameRate,
+                                            zoom: Double) -> SlitScanVideoFormat? {
+        let scale = CMTimeScale(rate.rawValue)
+        let durations = [CMTime(value: 1, timescale: scale), CMTime(value: 1_001, timescale: scale * 1_000)]
+        func candidate(_ format: AVCaptureDevice.Format) -> SlitScanVideoFormat? {
+            guard zoom <= Double(format.videoMaxZoomFactor),
+                  !format.unsupportedCaptureOutputClasses.contains(where: { $0 == AVCaptureVideoDataOutput.self }),
+                  let duration = durations.first(where: { duration in
+                      format.videoSupportedFrameRateRanges.contains {
+                          $0.minFrameDuration <= duration && duration <= $0.maxFrameDuration
+                      }
+                  }) else { return nil }
+            return SlitScanVideoFormat(device: device, format: format, frameDuration: duration, zoomFactor: zoom)
+        }
+        if let active = candidate(device.activeFormat) { return active }
+        // Prefer a video format up to 1080p for sustained high-rate capture.
+        func score(_ format: SlitScanVideoFormat) -> (Bool, Int) {
+            let size = CMVideoFormatDescriptionGetDimensions(format.format.formatDescription)
+            return (max(size.width, size.height) <= 1_920 && min(size.width, size.height) <= 1_080,
+                    Int(size.width) * Int(size.height))
+        }
+        return device.formats.compactMap(candidate).max {
+            let lhs = score($0)
+            let rhs = score($1)
+            return lhs.0 == rhs.0 ? lhs.1 < rhs.1 : !lhs.0
+        }
+    }
+
+    func setSlitTorch(_ enabled: Bool) {
+        sessionQueue.async {
+            self.torchRequested = enabled
+            self.updateSlitTorch()
+        }
+    }
+
+    func toggleSlitTorch() {
+        sessionQueue.async {
+            guard self.session.isRunning, self.captureDevice?.isTorchAvailable == true else { return }
+            self.torchRequested.toggle()
+            self.updateSlitTorch()
+        }
+    }
+
+    private func observeTorch() {
+        if observedTorchDevice !== captureDevice {
+            torchObservers.removeAll()
+            observedTorchDevice = captureDevice
+            if let device = captureDevice {
+                let onChange: (AVCaptureDevice, NSKeyValueObservedChange<Bool>) -> Void = { [weak self] _, _ in
+                    self?.sessionQueue.async { [weak self] in
+                        guard let self else { return }
+                        // A thermal shutdown must not turn the light back on when it cools.
+                        if self.torchRequested, self.captureDevice?.isTorchAvailable != true {
+                            self.torchRequested = false
+                            self.updateSlitTorch()
+                        } else {
+                            self.publishTorch()
+                        }
+                    }
+                }
+                torchObservers = [device.observe(\.isTorchAvailable, options: .new, changeHandler: onChange),
+                                  device.observe(\.isTorchActive, options: .new, changeHandler: onChange)]
+            }
+        }
+        publishTorch()
+    }
+
+    private func publishTorch() {
+        let supported = captureDevice?.hasTorch == true
+        let available = supported && session.isRunning && captureDevice?.isTorchAvailable == true
+        let active = available && captureDevice?.isTorchActive == true
+        DispatchQueue.main.async { self.onTorchChange?(supported, available, active) }
+    }
+
+    private func updateSlitTorch() {
+        defer { publishTorch() }
+        guard let device = captureDevice, device.hasTorch else { return }
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            if torchRequested, session.isRunning, device.isTorchAvailable, device.isTorchModeSupported(.on) {
+                device.torchMode = .on
+            } else if device.torchMode != .off {
+                device.torchMode = .off
+            }
+        } catch {
+            NSLog("Could not change torch: %@", String(describing: error))
+        }
+    }
+
+    func beginSlitScan(parameters: FilterParameters, capture: SlitCapture,
+                       progress: @escaping @MainActor @Sendable (Double, TimeInterval) -> Void,
+                       preview: @escaping @MainActor @Sendable (CGImage, TimeInterval) -> Void,
+                       finish: @escaping @MainActor @Sendable (SlitScanImage?, SlitScanEnd, CameraError?) -> Void) {
+        sessionQueue.async {
+            guard self.session.isRunning, self.slitLocks == nil, self.captures.isEmpty,
+                  !self.usesDrawExposure, let device = self.captureDevice else {
+                DispatchQueue.main.async { finish(nil, .interrupted, .unavailable) }
+                return
+            }
+            do {
+                let frameRate = capture.frameRate
+                let videoFormat = self.slitScanVideoFormat(for: frameRate)
+                guard frameRate == .automatic || videoFormat != nil else {
+                    throw CameraError.slitFrameRateUnavailable
+                }
+                let enabledTorch = self.torchRequested
+                if let videoFormat, videoFormat.device !== device {
+                    try self.changeInput(to: videoFormat.device, zoomFactor: videoFormat.zoomFactor,
+                                         exposureBias: device.exposureTargetBias)
+                }
+                let highRate = frameRate == .fps120
+                try self.lockSlitScanDevice(videoFormat?.device ?? device, videoFormat: videoFormat, highRate: highRate)
+                // The preview and slit extraction already handle landscape buffers.
+                if highRate { self.applyPortraitPreviewRotation(angle: 0) }
+                if videoFormat != nil {
+                    self.renderer.clear()
+                    self.observeTorch()
+                    self.torchRequested = enabledTorch
+                    self.updateSlitTorch()
+                }
+                let earliest = self.session.synchronizationClock.map(CMClockGetTime) ?? .invalid
+                self.videoQueue.async {
+                    let recording = SlitScanRecording(earliestTime: earliest, parameters: parameters,
+                                                      capture: capture, progress: progress,
+                                                      preview: preview, finish: finish)
+                    self.slitRecording = recording
+                    let timer = DispatchSource.makeTimerSource(queue: self.videoQueue)
+                    timer.schedule(deadline: .now() + .milliseconds(100), repeating: .milliseconds(50))
+                    timer.setEventHandler { [weak self] in
+                        guard let self, let recording = self.slitRecording else { return }
+                        let waitingForFirstFrame = recording.firstTime == nil
+                        let timeout = waitingForFirstFrame ? 2 : SlitScanConfiguration.interruptionThreshold
+                        if ProcessInfo.processInfo.systemUptime - recording.lastArrival >= timeout {
+                            self.finishSlitScan(.interrupted, error: waitingForFirstFrame ? .unavailable : nil)
+                        }
+                    }
+                    recording.timer = timer
+                    timer.resume()
+                }
+            } catch {
+                self.restoreSlitScanLocks()
+                self.updateMacroCamera(prepareMainOnly: true)
+                self.publishCaptureCapabilities()
+                let cameraError = error as? CameraError ?? .configurationFailed
+                DispatchQueue.main.async { finish(nil, .interrupted, cameraError) }
+            }
+        }
+    }
+
+    private func lockSlitScanDevice(_ device: AVCaptureDevice, videoFormat: SlitScanVideoFormat?,
+                                    highRate: Bool) throws {
+        let changesFormat = videoFormat.map { $0.format !== device.activeFormat } ?? false
+        let preset = changesFormat ? session.sessionPreset : nil
+        if changesFormat { session.beginConfiguration() }
+        defer { if changesFormat { session.commitConfiguration() } }
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        pendingExposureRelock?.cancel()
+        pendingExposureRelock = nil
+        let timing = videoFormat.map { _ in SlitScanFrameTiming(device: device) }
+        slitLocks = SlitScanLocks(device: device, focus: device.focusMode, exposure: device.exposureMode,
+                                  frameTiming: timing, photoPreset: preset, zoomFactor: device.videoZoomFactor,
+                                  restoresPortraitRotation: highRate)
+        if let videoFormat {
+            if changesFormat {
+                // Still-photo output can be incompatible with high-speed video formats.
+                session.removeOutput(photoOutput)
+                device.activeFormat = videoFormat.format
+                let zoom = CGFloat(videoFormat.zoomFactor)
+                device.videoZoomFactor = max(device.minAvailableVideoZoomFactor,
+                                             min(device.maxAvailableVideoZoomFactor, zoom))
+            }
+            if #available(iOS 18.0, *), device.isAutoVideoFrameRateEnabled {
+                device.isAutoVideoFrameRateEnabled = false
+            }
+            SlitScanFrameTiming.set(on: device, minimum: videoFormat.frameDuration, maximum: videoFormat.frameDuration)
+        }
+        if isUsingMacroCamera, device.primaryConstituentDeviceSwitchingBehavior != .unsupported {
+            applyMacroSwitching(toLockedDevice: device)
+        }
+        if device.isFocusModeSupported(.locked) { device.focusMode = .locked }
+        if device.isExposureModeSupported(.locked) { device.exposureMode = .locked }
+    }
+
+    func endSlitScan(_ reason: SlitScanEnd) {
+        sessionQueue.async { self.endSlitScanOnSessionQueue(reason) }
+    }
+
+    private func endSlitScanOnSessionQueue(_ reason: SlitScanEnd) {
+        if slitLocks != nil {
+            videoQueue.async { self.finishSlitScan(reason) }
+        } else if torchRequested {
+            torchRequested = false
+            updateSlitTorch()
+        }
+    }
+
+    // Called only on videoQueue. FIFO ordering includes frames delivered before Stop.
+    private func finishSlitScan(_ reason: SlitScanEnd, error: CameraError? = nil) {
+        guard let recording = slitRecording else { return }
+        slitRecording = nil
+        recording.timer?.cancel()
+        let finish = recording.finish
+        let image = recording.image
+        sessionQueue.async {
+            self.torchRequested = false
+            self.updateSlitTorch()
+            self.restoreSlitScanLocks()
+            self.updateMacroCamera(prepareMainOnly: true)
+            self.publishCaptureCapabilities()
+            self.publishRawSupport()
+            DispatchQueue.main.async { finish(image, reason, error) }
+        }
+    }
+
+    private func restoreSlitScanLocks() {
+        guard let locks = slitLocks else { return }
+        slitLocks = nil
+        let device = locks.device
+        guard captureDevice === device else { return }
+        if let preset = locks.photoPreset, let timing = locks.frameTiming {
+            guard restoreStillPhotoOutput(on: device, format: timing.format, preset: preset) else {
+                resetCaptureConfiguration()
+                if wantsRunning { start { [weak self] error in self?.onStateChange?(error == nil) } }
+                return
+            }
+            configureAppleProRAW()
+        }
+        if locks.restoresPortraitRotation { applyPortraitPreviewRotation() }
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            locks.frameTiming?.restore(on: device)
+            if locks.photoPreset != nil, locks.zoomFactor >= device.minAvailableVideoZoomFactor,
+               locks.zoomFactor <= device.maxAvailableVideoZoomFactor {
+                device.videoZoomFactor = locks.zoomFactor
+            }
+            if device.isFocusModeSupported(locks.focus) { device.focusMode = locks.focus }
+            if device.isExposureModeSupported(locks.exposure) { device.exposureMode = locks.exposure }
+            if wantsRunning, isUsingMacroCamera, device.primaryConstituentDeviceSwitchingBehavior != .unsupported {
+                applyMacroSwitching(toLockedDevice: device)
+            }
+        } catch {
+            NSLog("Could not restore camera after slit scan: %@", String(describing: error))
+        }
+    }
+
+    private func restoreStillPhotoOutput(on device: AVCaptureDevice, format: AVCaptureDevice.Format,
+                                         preset: AVCaptureSession.Preset) -> Bool {
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        do {
+            try device.lockForConfiguration()
+            device.activeFormat = format
+            device.unlockForConfiguration()
+        } catch {
+            return false
+        }
+        guard session.canSetSessionPreset(preset) else { return false }
+        session.sessionPreset = preset
+        guard session.canAddOutput(photoOutput) else { return false }
+        session.addOutput(photoOutput)
+        photoOutput.maxPhotoQualityPrioritization = .quality
+        renderer.clear()
+        return true
+    }
+
+    private func recordSlitFrame(from buffer: CVPixelBuffer, presentationTime: CMTime) {
+        guard let recording = slitRecording,
+              presentationTime.isNumeric,
+              !recording.earliestTime.isNumeric || presentationTime >= recording.earliestTime else { return }
+        let seconds = presentationTime.seconds
+        switch recording.append(buffer, at: seconds) {
+        case .ignored: return
+        case .interrupted: finishSlitScan(.interrupted)
+        case .limit: finishSlitScan(.stopped)
+        case .accepted:
+            recording.lastArrival = ProcessInfo.processInfo.systemUptime
+            guard let firstTime = recording.firstTime else { return }
+            let elapsed = seconds - firstTime
+            if seconds - recording.lastProgress >= 1.0 / 30, let progress = recording.rollingScan?.progress {
+                recording.lastProgress = seconds
+                let publish = recording.progress
+                DispatchQueue.main.async { publish(progress, elapsed) }
+            }
+            guard seconds - recording.lastPreview >= SlitScanConfiguration.previewInterval,
+                  !slitPreviewPending, let image = recording.image?.image(maxDimension: 420) else { return }
+            recording.lastPreview = seconds
+            slitPreviewPending = true
+            let parameters = recording.parameters
+            let preview = recording.preview
+            let engine = renderer.engine
+            slitPreviewQueue.async {
+                let result = engine.previewTone(to: image, parameters: parameters)
+                if let cgImage = engine.context.createCGImage(result, from: image.extent) {
+                    DispatchQueue.main.async { preview(cgImage, elapsed) }
+                }
+                self.videoQueue.async { self.slitPreviewPending = false }
+            }
+        }
     }
 
     private func configureAppleProRAW() {
@@ -389,7 +849,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private func applyMacroSwitching(toLockedDevice device: AVCaptureDevice, preparing: Bool = false) {
         guard let macroCamera else { return }
         let behavior: AVCaptureDevice.PrimaryConstituentDeviceSwitchingBehavior
-        if exposureLocked || !captures.isEmpty {
+        if exposureLocked || !captures.isEmpty || slitLocks != nil {
             behavior = .locked
         } else if macroInputMode == .automatic {
             behavior = .auto
@@ -410,7 +870,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     private func updateMacroCamera(prepareMainOnly: Bool = false, requireKnownPrimary: Bool = false) {
-        guard wantsRunning, session.isRunning, captures.isEmpty, !usesDrawExposure,
+        guard wantsRunning, session.isRunning, captures.isEmpty, slitLocks == nil, !usesDrawExposure,
               let macroCamera, let wide = devicesByLens[.wide] else { return }
         let inputMode = macroInputMode
         let prepareVirtual = inputMode == .automatic || (inputMode == .mainOnly && prepareMainOnly)
@@ -652,7 +1112,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     func switchLens(to lens: CameraLensSelection, exposureBias: Float,
                     completion: @escaping (Error?) -> Void) {
         sessionQueue.async {
-            guard self.session.isRunning, self.captures.isEmpty, !self.usesDrawExposure,
+            guard self.session.isRunning, self.captures.isEmpty, self.slitLocks == nil, !self.usesDrawExposure,
                   let device = self.devicesByLens[lens.lens] else {
                 DispatchQueue.main.async { completion(CameraError.unavailable) }
                 return
@@ -687,6 +1147,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             // A crop on the same sensor preserves the current focus and exposure lock.
             try setZoom(zoomFactor, on: device)
             return
+        }
+        if torchRequested || previousInput.device.isTorchActive {
+            torchRequested = false
+            updateSlitTorch()
         }
 
         let newInput = try AVCaptureDeviceInput(device: device)
@@ -724,7 +1188,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         configureAppleProRAW()
         applyPortraitPreviewRotation()
         renderer.clear()
-        publishFlashSupport()
+        publishCaptureCapabilities()
         publishRawSupport()
         publishDrawExposureLimits()
         publishMacroActive()
@@ -809,6 +1273,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                         self?.updateMacroCamera()
                         self?.publishMacroActive()
                         self?.publishRawSupport()
+                        self?.publishSlitFrameRates()
                     }
                 }
                 break
@@ -847,6 +1312,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     private func resetCaptureConfiguration() {
+        endSlitScanOnSessionQueue(.interrupted)
+        restoreSlitScanLocks()
         if session.isRunning { session.stopRunning() }
         session.beginConfiguration()
         for input in session.inputs { session.removeInput(input) }
@@ -958,10 +1425,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         return range
     }
 
-    private func applyPortraitPreviewRotation() {
+    private func applyPortraitPreviewRotation(angle: CGFloat = 90) {
         if let connection = session.outputs.compactMap({ $0 as? AVCaptureVideoDataOutput }).first?.connection(with: .video),
-           connection.isVideoRotationAngleSupported(90) {
-            connection.videoRotationAngle = 90
+           connection.isVideoRotationAngleSupported(angle) {
+            connection.videoRotationAngle = angle
         }
     }
 
@@ -973,6 +1440,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                        from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         renderer.submit(pixelBuffer)
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        let portraitSize = CGSize(width: min(width, height), height: max(width, height))
+        if portraitSize != lastVideoFrameSize {
+            lastVideoFrameSize = portraitSize
+            DispatchQueue.main.async { self.onVideoFrameSize?(portraitSize) }
+        }
+        recordSlitFrame(from: pixelBuffer, presentationTime: CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
         guard let frameIndex = histogramFrameIndex else { return }
         histogramFrameIndex = (frameIndex + 1) % 15
         guard frameIndex == 0 else { return }

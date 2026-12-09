@@ -24,6 +24,8 @@
 	<string>Камера нужна для чёрно-белой съёмки.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Разрешите сохранять снимки MonoCamera в «Фото».</string>
+	<key>SlitScanMaximumDuration</key>
+	<real>600</real>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UIStatusBarStyle</key>
