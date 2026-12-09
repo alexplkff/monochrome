@@ -38,6 +38,21 @@ protocol CameraScreenModel: ObservableObject {
     var availableLenses: [CameraLensOption] { get }
     var selectedLens: CameraLensSelection { get }
     var isSwitchingLens: Bool { get }
+    var captureMode: CameraCaptureMode { get }
+    var canChangeCaptureMode: Bool { get }
+    var slitPhase: SlitScanPhase { get }
+    var slitPreview: CGImage? { get }
+    var slitFrameSize: CGSize? { get }
+    var slitElapsed: TimeInterval { get }
+    var rollingShutterProgress: Double { get }
+    var rollingShutterDuration: TimeInterval { get }
+    var slitFrameRate: SlitScanFrameRate { get }
+    var supportedSlitFrameRates: [SlitScanFrameRate] { get }
+    var slitTorchSupported: Bool { get }
+    var slitTorchAvailable: Bool { get }
+    var slitTorchActive: Bool { get }
+    var slitReviewMessage: String? { get }
+    var slitReviewButtonTitle: String { get }
     var histogram: CameraHistogram { get }
     var exposureEnabled: Bool { get }
     var exposureSettings: DoubleExposureSettings { get }
@@ -84,7 +99,11 @@ protocol CameraScreenModel: ObservableObject {
     func skipMacroForNextPhoto()
     func setDrawEnabled(_ enabled: Bool)
     func rollDraw()
-    func setExposureEnabled(_ enabled: Bool)
+    func setCaptureMode(_ mode: CameraCaptureMode)
+    func setSlitFrameRate(_ rate: SlitScanFrameRate)
+    func setRollingShutterDuration(_ duration: TimeInterval)
+    func retrySlitSave()
+    func discardSlitDraft()
     func updateExposureSettings(_ update: (inout DoubleExposureSettings) -> Void)
     func importExposureFirst(_ data: Data) async
     func reportImportError(_ error: Error)
@@ -94,6 +113,14 @@ protocol CameraScreenModel: ObservableObject {
 }
 
 extension CameraScreenModel {
+    var usesSlitCapture: Bool { captureMode.usesSlitCapture }
+
+    var displayDraft: FilterParameters {
+        var parameters = draft
+        if usesSlitCapture { parameters.lut?.preservesColor = false }
+        return parameters
+    }
+
     var selectedProfileLabel: String {
         presets.first(where: { $0.number == selectedNumber })?.label ?? "AA"
     }

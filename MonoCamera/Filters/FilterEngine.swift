@@ -172,9 +172,6 @@ final class FilterEngine: @unchecked Sendable {
 
     func jpeg(from data: Data, parameters: FilterParameters, grainSeed: UInt32 = 713_021,
               firstExposure: Data? = nil, exposureSettings: DoubleExposureSettings? = nil) throws -> Data {
-        if !parameters.usesColorLUT && parameters.grain.safeStrength > 0 && !supportsGrain {
-            throw CameraError.photoProcessingFailed
-        }
         let mixesExposures = firstExposure != nil && exposureSettings != nil
         guard let image = CIImage(data: data, options: [.applyOrientationProperty: !mixesExposures]) else {
             throw CameraError.invalidPhoto
@@ -185,11 +182,20 @@ final class FilterEngine: @unchecked Sendable {
             source = try DoubleExposureCompositor.composeForExport(first: firstExposure, second: image,
                                                                    settings: exposureSettings)
         } else { source = image }
+        return try jpeg(from: source, parameters: parameters, grainSeed: grainSeed,
+                        properties: image.properties)
+    }
+
+    func jpeg(from source: CIImage, parameters: FilterParameters, grainSeed: UInt32,
+              properties: [String: Any] = [:]) throws -> Data {
+        if !parameters.usesColorLUT && parameters.grain.safeStrength > 0 && !supportsGrain {
+            throw CameraError.photoProcessingFailed
+        }
         let filtered = try applyExternalLUT(to: source, adjustment: parameters.lut)
         let toned = applyProfileTone(to: filtered, parameters: parameters)
         let result = parameters.usesColorLUT ? toned :
             try FilmGrainFilter.apply(to: toned, settings: parameters.grain, seed: grainSeed)
-        var properties = image.properties
+        var properties = properties
         // Pixel orientation has already been applied, so the output metadata must say upright.
         properties[kCGImagePropertyOrientation as String] = 1
         guard let cgImage = context.createCGImage(result, from: result.extent,

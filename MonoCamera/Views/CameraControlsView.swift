@@ -18,6 +18,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     @State private var editingExposureBias: Float?
 
     private var usingDrawSettings: Bool { model.drawSummary != nil || model.isApplyingDraw }
+    private var showsSlitControls: Bool { model.usesSlitCapture || model.slitReviewMessage != nil || model.slitPhase.locksCamera }
     private var shutterAvailable: Bool {
         model.canShutter && !isLoadingPhoto && editingExposureBias == nil
     }
@@ -27,7 +28,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     }
     private var cameraControlAvailable: Bool {
         scenePhase == .active && isMainCameraVisible && !usingDrawSettings
-            && model.cameraReady && !model.isSwitchingLens
+            && model.cameraReady && !model.isSwitchingLens && !model.slitPhase.locksCamera
             && model.exposureRange.lowerBound < model.exposureRange.upperBound
     }
 
@@ -40,9 +41,13 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, CameraUIStyle.Camera.sideInset)
             }
-            captureStatus
-            if usingDrawSettings { drawSettings }
-            exposureControl
+            if showsSlitControls {
+                slitControls
+            } else {
+                captureStatus
+                if usingDrawSettings { drawSettings }
+                exposureControl
+            }
             HStack(spacing: 0) {
                 HStack(spacing: 0) {
                     Button { showsSettings = true } label: {
@@ -53,19 +58,27 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                     }
                     .accessibilityLabel("Настройки камеры")
                     .accessibilityIdentifier("cameraSettings")
+                    .disabled(model.slitPhase.locksCamera)
                     flashControl
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Button { model.shutter() } label: {
-                    Circle().fill(CameraUIStyle.Palette.foreground)
-                        .frame(width: CameraUIStyle.Camera.buttonSize, height: CameraUIStyle.Camera.buttonSize)
-                        .overlay(Circle().stroke(CameraUIStyle.Palette.foreground, lineWidth: CameraUIStyle.Camera.shutterRingWidth)
-                            .frame(width: CameraUIStyle.Camera.shutterRingSize, height: CameraUIStyle.Camera.shutterRingSize))
-                        .frame(width: CameraUIStyle.Camera.shutterRingSize, height: CameraUIStyle.Camera.shutterRingSize)
+                    ZStack {
+                        Circle().strokeBorder(CameraUIStyle.Palette.foreground, lineWidth: CameraUIStyle.Camera.shutterRingWidth)
+                        if model.usesSlitCapture && model.slitPhase.acceptsShutter {
+                            RoundedRectangle(cornerRadius: 5)
+                                .fill(CameraUIStyle.Palette.foreground)
+                                .frame(width: 27, height: 27)
+                        } else {
+                            Circle().fill(CameraUIStyle.Palette.foreground)
+                                .frame(width: CameraUIStyle.Camera.buttonSize, height: CameraUIStyle.Camera.buttonSize)
+                        }
+                    }
+                    .frame(width: CameraUIStyle.Camera.shutterRingSize, height: CameraUIStyle.Camera.shutterRingSize)
                 }
                 .disabled(!shutterAvailable)
                 .opacity(shutterAvailable ? 1 : CameraUIStyle.Camera.disabledShutterOpacity)
-                .accessibilityLabel("Снять фото")
+                .accessibilityLabel(shutterLabel)
                 .background {
                     VolumeButtonShutter(isEnabled: shutterAvailable && isMainCameraVisible,
                                         shutter: model.shutter)
@@ -98,6 +111,72 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             onCameraControlAvailabilityChange?(available)
         }
         .onDisappear { onCameraControlAvailabilityChange?(false) }
+    }
+
+    private var shutterLabel: String {
+        guard model.usesSlitCapture else { return "Снять фото" }
+        switch model.slitPhase {
+        case .waiting: return "Отменить задержку"
+        case .recording: return "Остановить и сохранить"
+        default: return model.captureMode == .rollingShutter ? "Начать развёртку" : "Начать щелевую съёмку"
+        }
+    }
+
+    private var slitControls: some View {
+        VStack(spacing: 4) {
+            Group {
+                if model.slitPhase.locksCamera || model.slitReviewMessage != nil {
+                    if let preview = model.slitPreview {
+                        Image(decorative: preview, scale: 1)
+                            .resizable()
+                            .scaledToFit()
+                            .accessibilityLabel("Накапливаемый снимок")
+                    } else {
+                        Color.clear.accessibilityHidden(true)
+                    }
+                } else {
+                    exposureControl
+                }
+            }
+            .frame(height: 76)
+            .frame(maxWidth: .infinity)
+            if let message = model.slitReviewMessage {
+                Text(message).multilineTextAlignment(.center)
+                HStack(spacing: 24) {
+                    Button(model.slitReviewButtonTitle, action: model.retrySlitSave)
+                        .disabled(model.pendingPhotoCount > 0)
+                    Button("Удалить", role: .destructive, action: model.discardSlitDraft)
+                }
+                .font(CameraUIStyle.Typography.body)
+                .buttonStyle(.bordered)
+            } else {
+                HStack {
+                    switch model.slitPhase {
+                    case .idle:
+                        if model.pendingPhotoCount > 0 {
+                            Text("Сохранение…")
+                        } else {
+                            Text(model.captureMode.title)
+                        }
+                    case .waiting: Text("Задержка спуска")
+                    case .recording:
+                        Label(String(format: "%02d:%02d", Int(model.slitElapsed) / 60, Int(model.slitElapsed) % 60),
+                              systemImage: "record.circle")
+                            .monospacedDigit()
+                    case .finishing, .saving: Text("Сохранение…")
+                    }
+                    if model.slitPhase.acceptsShutter && model.slitTorchSupported && !model.slitTorchAvailable {
+                        Text("Фонарь недоступен").foregroundStyle(CameraUIStyle.Palette.warning)
+                    } else if let rawStatus = model.rawStatusMessage {
+                        Text(rawStatus).foregroundStyle(CameraUIStyle.Palette.secondary)
+                    }
+                }
+                .frame(minHeight: CameraUIStyle.Camera.modeRowHeight)
+            }
+        }
+        .font(CameraUIStyle.Typography.captureMode)
+        .foregroundStyle(CameraUIStyle.Palette.foreground)
+        .padding(.horizontal, CameraUIStyle.Camera.sideInset)
     }
     
     @ViewBuilder private var captureStatus: some View {
@@ -143,7 +222,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                         modeSettings
                     } label: {
                         LabeledContent {
-                            Text(usingDrawSettings ? "Жребий" : model.exposureEnabled ? "Двойная" : "Фото")
+                            Text(usingDrawSettings ? "Жребий" : model.captureMode.title)
                         } label: {
                             Label("Режим съёмки", systemImage: "camera")
                         }
@@ -186,13 +265,15 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
 
     private var modeSettings: some View {
         List {
-            Picker("Режим съёмки", selection: Binding(get: { model.exposureEnabled }, set: model.setExposureEnabled)) {
-                Text("Фото").tag(false)
-                Text("Двойная экспозиция").tag(true)
+            Picker("Режим съёмки", selection: Binding(get: { model.captureMode }, set: model.setCaptureMode)) {
+                ForEach(CameraCaptureMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                        .disabled(usingDrawSettings && mode != model.captureMode && !mode.usesSlitCapture)
+                }
             }
             .pickerStyle(.inline)
             .labelsHidden()
-            .disabled(usingDrawSettings || model.isCapturing || model.isPreparingExposure || isLoadingPhoto)
+            .disabled(!model.canChangeCaptureMode || isLoadingPhoto)
             if model.exposureEnabled && !usingDrawSettings {
                 Section {
                     Button("Настройки наложения", systemImage: "circle.lefthalf.filled") {
@@ -200,9 +281,47 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                     }
                     .disabled(model.isCapturing || model.isPreparingExposure || isLoadingPhoto)
                 }
+            } else if model.captureMode == .slitScan {
+                Section {
+                    Picker("Частота кадров", selection: Binding(get: { model.slitFrameRate }, set: model.setSlitFrameRate)) {
+                        ForEach(model.supportedSlitFrameRates) { rate in
+                            Text(rate.title).tag(rate)
+                        }
+                    }
+                    .pickerStyle(.navigationLink)
+                    .disabled(!model.cameraReady || model.isCapturing || model.isSwitchingLens)
+                }
+            } else if model.captureMode == .rollingShutter {
+                Section {
+                    NavigationLink {
+                        rollingShutterSettings
+                    } label: {
+                        LabeledContent("Время развёртки", value: rollingShutterDurationLabel)
+                    }
+                    .disabled(model.isCapturing)
+                }
             }
         }
         .navigationTitle("Режим съёмки")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var rollingShutterDurationLabel: String {
+        model.rollingShutterDuration.formatted(.number.precision(.fractionLength(0...1))) + " с"
+    }
+
+    private var rollingShutterSettings: some View {
+        let duration = Binding(get: { model.rollingShutterDuration }, set: model.setRollingShutterDuration)
+        return Form {
+            Stepper(value: duration, in: RollingShutterTiming.range, step: 0.5) {
+                LabeledContent("Длительность", value: rollingShutterDurationLabel)
+            }
+            Slider(value: duration, in: RollingShutterTiming.range, step: 0.5) {
+                Text("Время развёртки")
+            }
+            .accessibilityValue(rollingShutterDurationLabel)
+        }
+        .navigationTitle("Время развёртки")
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -210,8 +329,9 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         List {
             Section {
                 Toggle("RAW", isOn: Binding(get: { model.rawEnabled }, set: model.setRawEnabled))
+                    .disabled(model.usesSlitCapture)
                 Toggle("Жребий", isOn: Binding(get: { model.drawEnabled }, set: model.setDrawEnabled))
-                    .disabled(model.isApplyingDraw || model.isCapturing || editingExposureBias != nil)
+                    .disabled(model.usesSlitCapture || model.isApplyingDraw || model.isCapturing || editingExposureBias != nil)
                 Toggle("Автомакро", isOn: Binding(get: { model.autoMacroEnabled }, set: model.setAutoMacroEnabled))
                     .disabled((!model.autoMacroSupported && !model.autoMacroEnabled)
                               || model.isCapturing || model.isSwitchingLens)
@@ -282,17 +402,21 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     }
 
     private var flashControl: some View {
-        let enabled = !usingDrawSettings && model.flashSupported && model.shootingSettings.flashEnabled
+        let available = model.usesSlitCapture ? model.slitTorchAvailable : model.flashSupported && !usingDrawSettings
+        let active = model.usesSlitCapture ? model.slitTorchActive : available && model.shootingSettings.flashEnabled
+        let canToggle = model.usesSlitCapture ? model.slitPhase == .idle || model.slitPhase.acceptsShutter : !model.isCapturing
+        let symbol = model.usesSlitCapture ? (active ? "flashlight.on.fill" : "flashlight.off.fill")
+            : (active ? "bolt.fill" : "bolt.slash")
         return Button { model.toggleFlash() } label: {
-            Image(systemName: enabled ? "bolt.fill" : "bolt.slash")
-                .foregroundStyle(enabled ? CameraUIStyle.Palette.flash : CameraUIStyle.Palette.foreground)
+            Image(systemName: symbol)
+                .foregroundStyle(active ? CameraUIStyle.Palette.flash : CameraUIStyle.Palette.foreground)
                 .frame(width: CameraUIStyle.Camera.quickControlSize, height: CameraUIStyle.Camera.quickControlSize)
                 .contentShape(Rectangle())
         }
-        .disabled(usingDrawSettings || !model.flashSupported || !model.cameraReady || model.isCapturing || model.isSwitchingLens)
+        .disabled(!available || !model.cameraReady || !canToggle || model.isSwitchingLens)
         .opacity(usingDrawSettings ? CameraUIStyle.Camera.disabledShutterOpacity : 1)
-        .accessibilityLabel("Вспышка")
-        .accessibilityValue(model.flashSupported && !usingDrawSettings ? (enabled ? "Включена" : "Выключена") : "Недоступна")
+        .accessibilityLabel(model.usesSlitCapture ? "Фонарь" : "Вспышка")
+        .accessibilityValue(available ? (active ? "Включено" : "Выключено") : "Недоступно")
     }
 
     private var profileSettings: some View {

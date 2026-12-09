@@ -13,37 +13,20 @@ struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>
     @State private var levelsDisplay: ProfileLevelsDisplay = .histogram
     @State private var exposurePhoto: PhotosPickerItem?
     @State private var isLoadingPhoto = false
+    @State private var controlsHeight: CGFloat = 0
 
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .top) {
                 CameraUIStyle.Palette.background.ignoresSafeArea()
-                viewfinder()
-                    .frame(width: geometry.size.width, height: geometry.size.width * CameraUIStyle.Camera.viewfinderHeightRatio)
-                    .overlay(alignment: .top) {
-                        if model.shootingSettings.clippingPreviewEnabled { ClippingLegend() }
-                    }
-                    .overlay(alignment: .bottomLeading) {
-                        if model.showsAutoMacro {
-                            Button(action: model.skipMacroForNextPhoto) {
-                                Image(systemName: "camera.macro")
-                                    .font(.system(size: 19, weight: .semibold))
-                                    .foregroundStyle(CameraUIStyle.Palette.foreground)
-                                    .frame(width: CameraUIStyle.Camera.quickControlSize,
-                                           height: CameraUIStyle.Camera.quickControlSize)
-                                    .background(CameraUIStyle.Palette.focusBackground, in: Circle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(model.isCapturing || model.isSwitchingLens)
-                            .accessibilityLabel("Автомакро включено")
-                            .accessibilityHint("Отключить автомакро для следующего кадра")
-                            .padding(12)
-                        }
-                    }
+                let reservesControlsSpace = model.usesSlitCapture || model.slitReviewMessage != nil || model.slitPhase.locksCamera
+                let idealHeight = geometry.size.width * CameraUIStyle.Camera.viewfinderHeightRatio
+                let height = reservesControlsSpace ? min(idealHeight, max(0, geometry.size.height - controlsHeight))
+                    : idealHeight
+                cameraViewfinder.frame(width: geometry.size.width, height: height)
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
-                    CameraControlsView(model: model, isLoadingPhoto: isLoadingPhoto,
-                                       onCameraControlAvailabilityChange: onCameraControlAvailabilityChange)
+                    controls.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { controlsHeight = $0 }
                 }
                 .frame(width: geometry.size.width, height: geometry.size.height)
             }
@@ -80,6 +63,59 @@ struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>
             isLoadingPhoto = false
             exposurePhoto = nil
         }
+    }
+
+    private var controls: some View {
+        CameraControlsView(model: model, isLoadingPhoto: isLoadingPhoto,
+                           onCameraControlAvailabilityChange: onCameraControlAvailabilityChange)
+    }
+
+    private var cameraViewfinder: some View {
+        viewfinder()
+            .overlay {
+                let isRolling = model.captureMode == .rollingShutter
+                if model.captureMode == .slitScan || (isRolling && model.slitPhase == .recording) {
+                    GeometryReader { geometry in
+                        let frameSize = model.slitFrameSize ?? CGSize(width: 3, height: 4)
+                        if let rect = FocusPointMapper.imageRect(previewSize: geometry.size, frameSize: frameSize) {
+                            Path { path in
+                                if isRolling {
+                                    let y = rect.minY + rect.height * model.rollingShutterProgress
+                                    path.move(to: CGPoint(x: rect.minX, y: y))
+                                    path.addLine(to: CGPoint(x: rect.maxX, y: y))
+                                } else {
+                                    path.move(to: CGPoint(x: rect.midX, y: rect.minY))
+                                    path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+                                }
+                            }
+                            .stroke(.white, lineWidth: 1)
+                            .shadow(color: .black, radius: 1)
+                        }
+                    }
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
+                }
+            }
+            .overlay(alignment: .top) {
+                if model.shootingSettings.clippingPreviewEnabled { ClippingLegend() }
+            }
+            .overlay(alignment: .bottomLeading) {
+                if model.showsAutoMacro {
+                    Button(action: model.skipMacroForNextPhoto) {
+                        Image(systemName: "camera.macro")
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(CameraUIStyle.Palette.foreground)
+                            .frame(width: CameraUIStyle.Camera.quickControlSize,
+                                   height: CameraUIStyle.Camera.quickControlSize)
+                            .background(CameraUIStyle.Palette.focusBackground, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.isCapturing || model.isSwitchingLens)
+                    .accessibilityLabel("Автомакро включено")
+                    .accessibilityHint("Отключить автомакро для следующего кадра")
+                    .padding(12)
+                }
+            }
     }
 }
 
