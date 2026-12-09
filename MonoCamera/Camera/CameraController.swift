@@ -31,7 +31,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     enum SlitCapture: Sendable {
         case fixed(SlitScanFrameRate)
-        case rolling(duration: TimeInterval, orientation: RollingShutterOrientation)
+        case rolling(duration: TimeInterval, orientation: RollingShutterOrientation, speed: Double)
 
         var frameRate: SlitScanFrameRate {
             if case .fixed(let rate) = self { return rate }
@@ -119,9 +119,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             self.earliestTime = earliestTime
             self.parameters = parameters
             switch capture {
-            case .fixed(let rate): fixedScan = SlitScanAccumulator(pixelsPerSecond: rate.pixelsPerSecond)
-            case let .rolling(duration, orientation):
-                rollingScan = RollingShutterAccumulator(duration: duration, orientation: orientation)
+            case .fixed(let rate):
+                fixedScan = SlitScanAccumulator(pixelsPerSecond: rate.pixelsPerSecond)
+            case let .rolling(duration, orientation, speed):
+                rollingScan = RollingShutterAccumulator(duration: duration, orientation: orientation, speed: speed)
             }
             self.progress = progress
             self.preview = preview
@@ -664,6 +665,15 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
         if device.isFocusModeSupported(.locked) { device.focusMode = .locked }
         if device.isExposureModeSupported(.locked) { device.exposureMode = .locked }
+    }
+
+    func setRollingShutterSpeed(_ speed: Double) {
+        sessionQueue.async {
+            let time = self.session.synchronizationClock.map { CMClockGetTime($0).seconds } ?? .nan
+            self.videoQueue.async {
+                self.slitRecording?.rollingScan?.setSpeed(speed, at: time)
+            }
+        }
     }
 
     func endSlitScan(_ reason: SlitScanEnd) {

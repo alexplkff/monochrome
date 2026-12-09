@@ -172,11 +172,33 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                     }
                 }
                 .frame(minHeight: CameraUIStyle.Camera.modeRowHeight)
+                if model.captureMode == .rollingShutter {
+                    rollingSpeedSlider
+                }
             }
         }
         .font(CameraUIStyle.Typography.captureMode)
         .foregroundStyle(CameraUIStyle.Palette.foreground)
         .padding(.horizontal, CameraUIStyle.Camera.sideInset)
+    }
+
+    private var rollingSpeedSlider: some View {
+        let formatted = model.rollingShutterSpeed.formatted(.number.precision(.fractionLength(0...2))) + "×"
+        let speed = Binding(get: { model.rollingShutterSpeed }, set: model.setRollingShutterSpeed)
+        return HStack(spacing: CameraUIStyle.Camera.modeSpacing) {
+            Text("Скорость щели")
+                .accessibilityHidden(true)
+            Slider(value: speed, in: RollingShutterSpeed.range, step: 0.05)
+                .tint(CameraUIStyle.Palette.foreground)
+                .accessibilityLabel("Скорость щели")
+                .accessibilityValue(formatted)
+                .disabled(!model.slitPhase.allowsSpeedAdjustment)
+            Text(formatted)
+                .monospacedDigit()
+                .frame(minWidth: 44, alignment: .trailing)
+                .accessibilityHidden(true)
+        }
+        .frame(minHeight: CameraUIStyle.Camera.quickControlSize)
     }
     
     @ViewBuilder private var captureStatus: some View {
@@ -314,7 +336,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         let duration = Binding(get: { model.rollingShutterDuration }, set: model.setRollingShutterDuration)
         return Form {
             Stepper(value: duration, in: RollingShutterTiming.range, step: 0.5) {
-                LabeledContent("Длительность", value: rollingShutterDurationLabel)
+                LabeledContent("Длительность при 1×", value: rollingShutterDurationLabel)
             }
             Slider(value: duration, in: RollingShutterTiming.range, step: 0.5) {
                 Text("Время развёртки")

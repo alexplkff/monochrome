@@ -42,10 +42,15 @@ enum SlitScanPhase: Equatable {
 
     var locksCamera: Bool { self != .idle }
     var acceptsShutter: Bool { self == .waiting || self == .recording }
+    var allowsSpeedAdjustment: Bool { self == .idle || acceptsShutter }
 }
 
 enum CameraCaptureMode: String, CaseIterable, Identifiable {
     case photo, doubleExposure, slitScan, rollingShutter
+
+    init?(persistedValue: String) {
+        self.init(rawValue: persistedValue == "waveShutter" ? Self.rollingShutter.rawValue : persistedValue)
+    }
 
     var id: Self { self }
     var usesSlitCapture: Bool { self == .slitScan || self == .rollingShutter }
