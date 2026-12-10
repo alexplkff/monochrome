@@ -9,6 +9,8 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var model: Model
     let isLoadingPhoto: Bool
+    @Binding var keyboardConnected: Bool
+    @Binding var keyboardLayout: MicroKeyboardLayout
     var onCameraControlAvailabilityChange: ((Bool) -> Void)? = nil
     @State private var showsSettings = false
     @State private var settingsDestination: SettingsDestination?
@@ -25,6 +27,12 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     private var isMainCameraVisible: Bool {
         !isLoadingPhoto && !showsSettings && settingsDestination == nil && !model.editorVisible && !model.exposureControlsVisible
             && !model.showsError && !showsPrivacyPolicy && !showsLUTLibrary && profileToRename == nil
+    }
+    private var cameraKeyboardAvailable: Bool {
+        scenePhase == .active && isMainCameraVisible && model.slitReviewMessage == nil
+    }
+    private var lensSelectionAvailable: Bool {
+        !usingDrawSettings && model.cameraReady && !model.isCapturing && !model.isSwitchingLens
     }
     private var cameraControlAvailable: Bool {
         scenePhase == .active && isMainCameraVisible && !usingDrawSettings
@@ -90,6 +98,12 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             .padding(.horizontal, CameraUIStyle.Camera.sideInset)
             .frame(height: CameraUIStyle.Camera.shutterRowHeight)
         }
+        .background {
+            CameraKeyboardInput(isEnabled: cameraKeyboardAvailable, layout: keyboardLayout,
+                                isConnected: $keyboardConnected, perform: performCameraButton)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .sheet(isPresented: $showsSettings, onDismiss: presentSettingsDestination) {
             settingsPanel
                 .presentationDetents([.medium, .large])
@@ -111,6 +125,37 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             onCameraControlAvailabilityChange?(available)
         }
         .onDisappear { onCameraControlAvailabilityChange?(false) }
+    }
+
+    private func performCameraButton(_ button: CameraButton) -> Bool {
+        guard cameraKeyboardAvailable else { return false }
+        switch button {
+        case .shutter:
+            guard shutterAvailable else { return false }
+            model.shutter()
+        case .exposureUp, .exposureDown:
+            guard model.canAdjustExposure, editingExposureBias == nil else { return false }
+            let adjustment: Float = button == .exposureUp ? 0.1 : -0.1
+            let range = model.exposureRange
+            let bias = min(range.upperBound, max(range.lowerBound, model.exposureBias + adjustment))
+            guard bias != model.exposureBias else { return false }
+            model.updateExposure(bias)
+        case .zoomIn, .zoomOut:
+            let lenses = model.availableLenses
+            guard lensSelectionAvailable, let current = lenses.firstIndex(where: { $0.id == model.selectedLens }) else {
+                return false
+            }
+            let next = current + (button == .zoomIn ? 1 : -1)
+            guard lenses.indices.contains(next) else { return false }
+            model.selectLens(lenses[next].id)
+        case .slitFaster, .slitSlower:
+            guard model.captureMode == .rollingShutter, model.slitPhase.allowsSpeedAdjustment else { return false }
+            let step = RollingShutterSpeed.adjustmentStep
+            let speed = RollingShutterSpeed.clamped(model.rollingShutterSpeed + (button == .slitFaster ? step : -step))
+            guard speed != model.rollingShutterSpeed else { return false }
+            model.setRollingShutterSpeed(speed)
+        }
+        return true
     }
 
     private var shutterLabel: String {
@@ -188,7 +233,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         return HStack(spacing: CameraUIStyle.Camera.modeSpacing) {
             Text("Скорость щели")
                 .accessibilityHidden(true)
-            Slider(value: speed, in: RollingShutterSpeed.range, step: 0.05)
+            Slider(value: speed, in: RollingShutterSpeed.range, step: RollingShutterSpeed.adjustmentStep)
                 .tint(CameraUIStyle.Palette.foreground)
                 .accessibilityLabel("Скорость щели")
                 .accessibilityValue(formatted)
@@ -359,6 +404,9 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                               || model.isCapturing || model.isSwitchingLens)
             }
             .toggleStyle(MonochromeToggleStyle())
+            Section {
+                MicroKeyboardSettingsRow(isConnected: $keyboardConnected, layout: $keyboardLayout)
+            }
             Section {
                 Button("Политика конфиденциальности", systemImage: "hand.raised") { openFromSettings(.privacy) }
             }
@@ -574,10 +622,44 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             .font(CameraUIStyle.Typography.lens)
             .frame(width: CameraUIStyle.Camera.buttonSize, height: CameraUIStyle.Camera.buttonSize)
         }
-        .disabled(usingDrawSettings || !model.cameraReady || model.isCapturing || model.isSwitchingLens)
+        .disabled(!lensSelectionAvailable)
         .opacity(usingDrawSettings ? CameraUIStyle.Camera.disabledShutterOpacity : 1)
         .accessibilityLabel("Выбрать камеру")
         .accessibilityValue(selected.menuLabel)
+    }
+}
+
+private struct MicroKeyboardSettingsRow: View {
+    @Binding var isConnected: Bool
+    @Binding var layout: MicroKeyboardLayout
+    @State private var showsLayouts = false
+
+    private var status: String { isConnected ? "Подключена" : "Не подключена" }
+
+    var body: some View {
+        Button { showsLayouts = true } label: {
+            LabeledContent {
+                Label {
+                    Text(status)
+                } icon: {
+                    Image(systemName: isConnected ? "checkmark.circle.fill" : "minus.circle.fill")
+                        .foregroundStyle(isConnected ? .green : CameraUIStyle.Palette.muted)
+                }
+            } label: {
+                Label("Внешняя клавиатура", systemImage: "keyboard")
+            }
+        }
+        .accessibilityLabel("Внешняя клавиатура")
+        .accessibilityValue(status)
+        .accessibilityHint("Выбрать раскладку кнопок Micro")
+        .accessibilityIdentifier("microKeyboardStatus")
+        .confirmationDialog("Раскладка 8BitDo Micro", isPresented: $showsLayouts, titleVisibility: .visible) {
+            ForEach(MicroKeyboardLayout.allCases, id: \.self) { option in
+                Button(option == layout ? "\(option.title) ✓" : option.title) { layout = option }
+            }
+        } message: {
+            if !isConnected { Text("Подключите Micro в режиме K в настройках Bluetooth iPhone.") }
+        }
     }
 }
 
@@ -658,7 +740,8 @@ private struct ProfileNameEditor: View {
 
 #if DEBUG
 #Preview("Панель камеры") {
-    CameraControlsView(model: CameraDesignModel(scene: .doubleExposure), isLoadingPhoto: false)
+    CameraControlsView(model: CameraDesignModel(scene: .doubleExposure), isLoadingPhoto: false,
+                       keyboardConnected: .constant(false), keyboardLayout: .constant(.factory))
         .background(CameraUIStyle.Palette.background)
         .preferredColorScheme(.dark)
 }

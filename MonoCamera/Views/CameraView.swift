@@ -9,11 +9,13 @@ struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>
     var onCameraControlAvailabilityChange: ((Bool) -> Void)? = nil
     @ViewBuilder let viewfinder: () -> Viewfinder
     @ViewBuilder let liveFrame: () -> LiveFrame
+    @AppStorage("camera.microKeyboardLayout") private var keyboardLayout = MicroKeyboardLayout.factory
     @State private var levelChannel: LevelChannel = .master
     @State private var levelsDisplay: ProfileLevelsDisplay = .histogram
     @State private var exposurePhoto: PhotosPickerItem?
     @State private var isLoadingPhoto = false
     @State private var controlsHeight: CGFloat = 0
+    @State private var keyboardConnected = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -67,6 +69,7 @@ struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>
 
     private var controls: some View {
         CameraControlsView(model: model, isLoadingPhoto: isLoadingPhoto,
+                           keyboardConnected: $keyboardConnected, keyboardLayout: $keyboardLayout,
                            onCameraControlAvailabilityChange: onCameraControlAvailabilityChange)
     }
 

@@ -5,6 +5,9 @@ import CoreVideo
 import ImageIO
 import Metal
 import UniformTypeIdentifiers
+#if os(iOS)
+import GameController
+#endif
 #if canImport(MonoCamera)
 @testable import MonoCamera
 #else
@@ -12,6 +15,76 @@ import UniformTypeIdentifiers
 #endif
 
 final class MonoCameraTests: XCTestCase, @unchecked Sendable {
+    #if os(iOS)
+    func testMicroFactoryKeysTriggerCameraCommandsByPhysicalButton() {
+        let expected: [(GCKeyCode, CameraButton)] = [
+            (.keyG, .shutter), (.keyK, .slitSlower), (.keyM, .slitFaster),
+            (.keyC, .exposureUp), (.keyD, .exposureDown), (.keyE, .zoomOut), (.keyF, .zoomIn)
+        ]
+        for (key, command) in expected {
+            XCTAssertEqual(MicroKeyboardLayout.factory.bindings[key], command)
+        }
+        XCTAssertNil(MicroKeyboardLayout.factory.bindings[.keyL])
+        XCTAssertNil(MicroKeyboardLayout.factory.bindings[.keyR])
+    }
+
+    func testMicroCustomLayoutPreservesOriginalKeyAssignments() {
+        let expected: [GCKeyCode: CameraButton] = [
+            .keyA: .shutter, .upArrow: .exposureUp, .downArrow: .exposureDown, .leftArrow: .zoomOut,
+            .rightArrow: .zoomIn, .keyL: .slitSlower, .keyR: .slitFaster
+        ]
+        XCTAssertEqual(MicroKeyboardLayout.custom.bindings, expected)
+    }
+    #endif
+
+    @MainActor
+    func testCameraButtonInputRepeatsAdjustmentsWithoutRepeatingShutterOrZoom() async {
+        let input = CameraButtonInput()
+        let repeated = expectation(description: "Holding a slit speed button repeats the adjustment")
+        var commands: [CameraButton] = []
+        let perform: (CameraButton) -> Bool = { button in
+            commands.append(button)
+            if button == .slitFaster, commands.filter({ $0 == .slitFaster }).count == 2 { repeated.fulfill() }
+            return true
+        }
+
+        input.update(.shutter, isPressed: true, perform: perform)
+        input.update(.shutter, isPressed: true, perform: perform)
+        input.update(.zoomIn, isPressed: true, perform: perform)
+        input.update(.slitFaster, isPressed: true, perform: perform)
+
+        XCTAssertEqual(commands, [.shutter, .zoomIn, .slitFaster])
+        await fulfillment(of: [repeated], timeout: 2)
+        input.update(.slitFaster, isPressed: false, perform: perform)
+        input.update(.shutter, isPressed: false, perform: perform)
+        input.update(.shutter, isPressed: true, perform: perform)
+
+        XCTAssertEqual(commands, [.shutter, .zoomIn, .slitFaster, .slitFaster, .shutter])
+    }
+
+    @MainActor
+    func testCameraButtonInputRequiresReleaseAfterCameraBecomesUnavailable() async throws {
+        let input = CameraButtonInput()
+        var commands: [CameraButton] = []
+        let perform: (CameraButton) -> Bool = { button in
+            commands.append(button)
+            return true
+        }
+
+        input.update(.exposureUp, isPressed: true, perform: perform)
+        input.stopRepeating()
+        input.update(.exposureUp, isPressed: true, perform: perform)
+        try await Task.sleep(nanoseconds: 450_000_000)
+
+        XCTAssertEqual(commands, [.exposureUp])
+        input.update(.exposureUp, isPressed: false, perform: perform)
+        input.update(.exposureUp, isPressed: true, perform: perform)
+        input.reset(holding: [.shutter])
+        input.update(.shutter, isPressed: true, perform: perform)
+
+        XCTAssertEqual(commands, [.exposureUp, .exposureUp])
+    }
+
     func testRollingShutterAppliesSpeedChangesBetweenVideoFrames() throws {
         var scan = RollingShutterAccumulator(duration: 2, orientation: .portrait)
         let first = try rollingFrame(width: 1, height: 16, values: Array(1...16))

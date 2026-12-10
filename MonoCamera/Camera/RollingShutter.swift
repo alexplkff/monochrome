@@ -15,6 +15,7 @@ enum RollingShutterTiming {
 enum RollingShutterSpeed {
     static let range: ClosedRange<Double> = 0.25...4
     static let normal: Double = 1
+    static let adjustmentStep: Double = 0.05
     // Keep the speed saved by the earlier Wave Shutter mode.
     private static let preferenceKey = "camera.waveShutterSpeed"
 
