@@ -3,7 +3,7 @@ import SwiftUI
 
 struct CameraControlsView<Model: CameraScreenModel>: View {
     private enum SettingsDestination {
-        case editor, doubleExposure, lutLibrary, privacy, rename(FilterPreset)
+        case editor, doubleExposure, lutLibrary, rename(FilterPreset)
     }
 
     @Environment(\.scenePhase) private var scenePhase
@@ -15,7 +15,6 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     @State private var showsSettings = false
     @State private var settingsDestination: SettingsDestination?
     @State private var profileToRename: FilterPreset?
-    @State private var showsPrivacyPolicy = false
     @State private var showsLUTLibrary = false
     @State private var editingExposureBias: Float?
 
@@ -26,7 +25,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     }
     private var isMainCameraVisible: Bool {
         !isLoadingPhoto && !showsSettings && settingsDestination == nil && !model.editorVisible && !model.exposureControlsVisible
-            && !model.showsError && !showsPrivacyPolicy && !showsLUTLibrary && profileToRename == nil
+            && !model.showsError && !showsLUTLibrary && profileToRename == nil
     }
     private var cameraKeyboardAvailable: Bool {
         scenePhase == .active && isMainCameraVisible && model.slitReviewMessage == nil
@@ -58,15 +57,13 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             }
             HStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    Button { showsSettings = true } label: {
-                        Image(systemName: "gearshape")
-                            .font(CameraUIStyle.Typography.settingsIcon)
-                            .frame(width: CameraUIStyle.Camera.quickControlSize, height: CameraUIStyle.Camera.quickControlSize)
-                            .contentShape(Rectangle())
+                    if let profile = ProvisioningProfile.installed {
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            settingsButton(warning: profile.warning(at: .now))
+                        }
+                    } else {
+                        settingsButton(warning: nil)
                     }
-                    .accessibilityLabel("Настройки камеры")
-                    .accessibilityIdentifier("cameraSettings")
-                    .disabled(model.slitPhase.locksCamera)
                     flashControl
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -115,9 +112,6 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             }
             .presentationDetents([.medium])
         }
-        .sheet(isPresented: $showsPrivacyPolicy) {
-            PrivacyPolicyView()
-        }
         .sheet(isPresented: $showsLUTLibrary) {
             LUTLibraryView(model: model)
         }
@@ -125,6 +119,29 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             onCameraControlAvailabilityChange?(available)
         }
         .onDisappear { onCameraControlAvailabilityChange?(false) }
+    }
+
+    private func settingsButton(warning: ProvisioningProfile.Warning?) -> some View {
+        Button { showsSettings = true } label: {
+            Image(systemName: "gearshape")
+                .font(CameraUIStyle.Typography.settingsIcon)
+                .frame(width: CameraUIStyle.Camera.quickControlSize, height: CameraUIStyle.Camera.quickControlSize)
+                .overlay(alignment: .topTrailing) {
+                    if let warning {
+                        Image(systemName: "exclamationmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(warning == .soon ? Color.yellow : Color.red)
+                            .padding(.top, 5)
+                            .padding(.trailing, 4)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Настройки камеры")
+        .accessibilityValue(warning == nil ? Text("") : Text("Проверьте срок действия профиля подписи"))
+        .accessibilityIdentifier("cameraSettings")
+        .disabled(model.slitPhase.locksCamera)
     }
 
     private func performCameraButton(_ button: CameraButton) -> Bool {
@@ -316,6 +333,13 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                     }
                     Button("Библиотека LUT", systemImage: "books.vertical") { openFromSettings(.lutLibrary) }
                 }
+                Section {
+                    NavigationLink {
+                        aboutApp
+                    } label: {
+                        Label("О приложении", systemImage: "info.circle")
+                    }
+                }
             }
             .navigationTitle("Настройки")
             .navigationBarTitleDisplayMode(.inline)
@@ -407,12 +431,40 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             Section {
                 MicroKeyboardSettingsRow(isConnected: $keyboardConnected, layout: $keyboardLayout)
             }
-            Section {
-                Button("Политика конфиденциальности", systemImage: "hand.raised") { openFromSettings(.privacy) }
-            }
         }
         .navigationTitle("Настройки съёмки")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var aboutApp: some View {
+        Group {
+            if let profile = ProvisioningProfile.installed {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    aboutAppList(countdown: profile.countdown(at: .now))
+                }
+            } else {
+                aboutAppList(countdown: nil)
+            }
+        }
+        .navigationTitle("О приложении")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func aboutAppList(countdown: String?) -> some View {
+        List {
+            if let countdown {
+                Section("Профиль подписи") {
+                    Text(countdown)
+                }
+            }
+            Section {
+                NavigationLink {
+                    PrivacyPolicyView()
+                } label: {
+                    Label("Политика конфиденциальности", systemImage: "hand.raised")
+                }
+            }
+        }
     }
 
     private func openFromSettings(_ destination: SettingsDestination) {
@@ -425,7 +477,6 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         case .editor: model.toggleEditor()
         case .doubleExposure: model.exposureControlsVisible = true
         case .lutLibrary: showsLUTLibrary = true
-        case .privacy: showsPrivacyPolicy = true
         case .rename(let preset): profileToRename = preset
         case nil: break
         }

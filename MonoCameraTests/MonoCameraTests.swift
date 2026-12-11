@@ -2,6 +2,7 @@ import XCTest
 import CoreImage
 import CoreGraphics
 import CoreVideo
+import CryptoTokenKit
 import ImageIO
 import Metal
 import UniformTypeIdentifiers
@@ -15,6 +16,69 @@ import GameController
 #endif
 
 final class MonoCameraTests: XCTestCase, @unchecked Sendable {
+    func testProvisioningProfileWarningUsesExactHourBoundaries() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let cases: [(TimeInterval, ProvisioningProfile.Warning?)] = [
+            (48 * 3_600 + 1, nil), (48 * 3_600, .soon), (24 * 3_600, .soon),
+            (24 * 3_600 - 1, .urgent), (3 * 3_600, .urgent), (0, .urgent)
+        ]
+        for (remaining, expected) in cases {
+            let profile = ProvisioningProfile(expiration: now.addingTimeInterval(remaining))
+            XCTAssertEqual(profile.warning(at: now), expected, "Remaining seconds: \(remaining)")
+        }
+    }
+
+    func testProvisioningProfileCountdownShowsOnlyPositiveRemainingTime() {
+        let expiration = Date(timeIntervalSince1970: 1_800_000_000)
+        let profile = ProvisioningProfile(expiration: expiration)
+        XCTAssertEqual(profile.countdown(at: expiration.addingTimeInterval(-53 * 3_600)), "Осталось 2 дня 5 часов")
+        XCTAssertEqual(profile.countdown(at: expiration.addingTimeInterval(-3_600)), "Осталось 1 час")
+        XCTAssertEqual(profile.countdown(at: expiration.addingTimeInterval(-1)), "Осталось меньше часа")
+        XCTAssertNil(profile.countdown(at: expiration))
+        XCTAssertNil(profile.countdown(at: expiration.addingTimeInterval(1)))
+    }
+
+    func testProvisioningProfileReadsDERExpirationAndSupportsLegacyProfiles() throws {
+        let expected = try XCTUnwrap(ISO8601DateFormatter().date(from: "2027-01-23T14:30:34Z"))
+        let legacyDate = expected.addingTimeInterval(86_400)
+        let expirationEntry = TKBERTLVRecord(tag: 0x30, records: [
+            TKBERTLVRecord(tag: 0x0C, value: Data("ExpirationDate".utf8)),
+            TKBERTLVRecord(tag: 0x17, value: Data("270123143034Z".utf8))
+        ])
+        let der = TKBERTLVRecord(tag: 0x31, records: [expirationEntry]).data
+        let payload = try PropertyListSerialization.data(fromPropertyList: [
+            "ExpirationDate": legacyDate, "DER-Encoded-Profile": profileCMS(payload: der)
+        ], format: .xml, options: 0)
+        XCTAssertEqual(ProvisioningProfile.expirationDate(in: profileCMS(payload: payload)), expected)
+
+        let legacyPayload = try PropertyListSerialization.data(fromPropertyList: ["ExpirationDate": legacyDate],
+                                                               format: .xml, options: 0)
+        XCTAssertEqual(ProvisioningProfile.expirationDate(in: profileCMS(payload: legacyPayload)), legacyDate)
+        XCTAssertNil(ProvisioningProfile.expirationDate(in: legacyPayload))
+        XCTAssertNil(ProvisioningProfile.expirationDate(in: Data(profileCMS(payload: payload).dropLast())))
+
+        let unreadableDERPayload = try PropertyListSerialization.data(fromPropertyList: [
+            "ExpirationDate": legacyDate, "DER-Encoded-Profile": Data()
+        ], format: .xml, options: 0)
+        XCTAssertNil(ProvisioningProfile.expirationDate(in: profileCMS(payload: unreadableDERPayload)))
+    }
+
+    private func profileCMS(payload: Data) -> Data {
+        let cmsOID: [UInt8] = [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07]
+        let content = TKBERTLVRecord(tag: 0x30, records: [
+            TKBERTLVRecord(tag: 0x06, value: Data(cmsOID + [0x01])),
+            TKBERTLVRecord(tag: 0xA0, records: [TKBERTLVRecord(tag: 0x04, value: payload)])
+        ])
+        let signedData = TKBERTLVRecord(tag: 0x30, records: [
+            TKBERTLVRecord(tag: 0x02, value: Data([1])), TKBERTLVRecord(tag: 0x31, records: []),
+            content, TKBERTLVRecord(tag: 0x31, records: [])
+        ])
+        return TKBERTLVRecord(tag: 0x30, records: [
+            TKBERTLVRecord(tag: 0x06, value: Data(cmsOID + [0x02])),
+            TKBERTLVRecord(tag: 0xA0, records: [signedData])
+        ]).data
+    }
+
     #if os(iOS)
     func testMicroFactoryKeysTriggerCameraCommandsByPhysicalButton() {
         let expected: [(GCKeyCode, CameraButton)] = [

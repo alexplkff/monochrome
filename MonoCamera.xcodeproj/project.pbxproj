@@ -19,6 +19,7 @@
 		B00000000000000000000051 /* CameraKeyboardInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000051 /* CameraKeyboardInput.swift */; };
 		B00000000000000000000048 /* SlitScanStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000048 /* SlitScanStore.swift */; };
 		B00000000000000000000041 /* PrivacyPolicyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000041 /* PrivacyPolicyView.swift */; };
+		B00000000000000000000052 /* ProvisioningProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000052 /* ProvisioningProfile.swift */; };
 		B00000000000000000000042 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000042 /* PrivacyInfo.xcprivacy */; };
 		B00000000000000000000043 /* PRIVACY.md in Resources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000043 /* PRIVACY.md */; };
 		B00000000000000000000005 /* FilterParameters.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000005 /* FilterParameters.swift */; };
@@ -73,6 +74,7 @@
 		C00000000000000000000051 /* CameraKeyboardInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraKeyboardInput.swift; sourceTree = "<group>"; };
 		C00000000000000000000048 /* SlitScanStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SlitScanStore.swift; sourceTree = "<group>"; };
 		C00000000000000000000041 /* PrivacyPolicyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivacyPolicyView.swift; sourceTree = "<group>"; };
+		C00000000000000000000052 /* ProvisioningProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProvisioningProfile.swift; sourceTree = "<group>"; };
 		C00000000000000000000042 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		C00000000000000000000043 /* PRIVACY.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = PRIVACY.md; sourceTree = "<group>"; };
 		C00000000000000000000005 /* FilterParameters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilterParameters.swift; sourceTree = "<group>"; };
@@ -228,6 +230,7 @@
 				C00000000000000000000010 /* PhotoLibraryService.swift */,
 				C00000000000000000000017 /* DoubleExposureStore.swift */,
 				C00000000000000000000048 /* SlitScanStore.swift */,
+				C00000000000000000000052 /* ProvisioningProfile.swift */,
 			);
 			path = Storage;
 			sourceTree = "<group>";
@@ -370,6 +373,7 @@
 				2BC6CCF430BEE05E003879B2 /* MonochromeToggleStyle.swift in Sources */,
 				B00000000000000000000038 /* ProfileEditorView.swift in Sources */,
 				B00000000000000000000041 /* PrivacyPolicyView.swift in Sources */,
+				B00000000000000000000052 /* ProvisioningProfile.swift in Sources */,
 				B00000000000000000000037 /* FilmGrainControls.swift in Sources */,
 				B00000000000000000000036 /* DoubleExposureEditorView.swift in Sources */,
 				B00000000000000000000035 /* CameraUIStyle.swift in Sources */,
