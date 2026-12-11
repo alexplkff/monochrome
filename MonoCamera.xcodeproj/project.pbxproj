@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A17100000000000000000001 /* CameraLauncherWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17100000000000000000003 /* CameraLauncherWidget.swift */; };
+		A17100000000000000000002 /* MonoCameraWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A17100000000000000000005 /* MonoCameraWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		2BC6CCF430BEE05E003879B2 /* MonochromeToggleStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BC6CCF330BEE05A003879B2 /* MonochromeToggleStyle.swift */; };
 		B00000000000000000000001 /* MonoCameraApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000001 /* MonoCameraApp.swift */; };
 		B00000000000000000000002 /* CameraViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000002 /* CameraViewModel.swift */; };
@@ -52,6 +54,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		A1710000000000000000000B /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E00000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A17100000000000000000009;
+			remoteInfo = MonoCameraWidget;
+		};
 		D00000000000000000000004 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = E00000000000000000000001 /* Project object */;
@@ -61,7 +70,24 @@
 		};
 /* End PBXContainerItemProxy section */
 
+/* Begin PBXCopyFilesBuildPhase section */
+		A1710000000000000000000A /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A17100000000000000000002 /* MonoCameraWidget.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		A17100000000000000000003 /* CameraLauncherWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraLauncherWidget.swift; sourceTree = "<group>"; };
+		A17100000000000000000004 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A17100000000000000000005 /* MonoCameraWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MonoCameraWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		2BC6CCF330BEE05A003879B2 /* MonochromeToggleStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonochromeToggleStyle.swift; sourceTree = "<group>"; };
 		C00000000000000000000001 /* MonoCameraApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonoCameraApp.swift; sourceTree = "<group>"; };
 		C00000000000000000000002 /* CameraViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraViewModel.swift; sourceTree = "<group>"; };
@@ -109,6 +135,13 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		A17100000000000000000008 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		F00000000000000000000002 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -126,10 +159,20 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		A17100000000000000000006 /* MonoCameraWidget */ = {
+			isa = PBXGroup;
+			children = (
+				A17100000000000000000003 /* CameraLauncherWidget.swift */,
+				A17100000000000000000004 /* Info.plist */,
+			);
+			path = MonoCameraWidget;
+			sourceTree = "<group>";
+		};
 		D00000000000000000000001 = {
 			isa = PBXGroup;
 			children = (
 				D00000000000000000000002 /* MonoCamera */,
+				A17100000000000000000006 /* MonoCameraWidget */,
 				D00000000000000000000003 /* MonoCameraTests */,
 				D00000000000000000000005 /* Products */,
 				C00000000000000000000043 /* PRIVACY.md */,
@@ -165,6 +208,7 @@
 			isa = PBXGroup;
 			children = (
 				C00000000000000000000020 /* MonoCamera.app */,
+				A17100000000000000000005 /* MonoCameraWidget.appex */,
 				C00000000000000000000021 /* MonoCameraTests.xctest */,
 			);
 			name = Products;
@@ -259,6 +303,22 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		A17100000000000000000009 /* MonoCameraWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1710000000000000000000F /* Build configuration list for PBXNativeTarget "MonoCameraWidget" */;
+			buildPhases = (
+				A17100000000000000000007 /* Sources */,
+				A17100000000000000000008 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MonoCameraWidget;
+			productName = MonoCameraWidget;
+			productReference = A17100000000000000000005 /* MonoCameraWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 		E00000000000000000000002 /* MonoCamera */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = G00000000000000000000002 /* Build configuration list for PBXNativeTarget "MonoCamera" */;
@@ -266,10 +326,12 @@
 				F00000000000000000000001 /* Sources */,
 				F00000000000000000000002 /* Frameworks */,
 				F00000000000000000000006 /* Resources */,
+				A1710000000000000000000A /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				A1710000000000000000000C /* PBXTargetDependency */,
 			);
 			name = MonoCamera;
 			productName = MonoCamera;
@@ -325,6 +387,7 @@
 			projectRoot = "";
 			targets = (
 				E00000000000000000000002 /* MonoCamera */,
+				A17100000000000000000009 /* MonoCameraWidget */,
 				E00000000000000000000003 /* MonoCameraTests */,
 			);
 		};
@@ -344,6 +407,14 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		A17100000000000000000007 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A17100000000000000000001 /* CameraLauncherWidget.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		F00000000000000000000001 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -400,6 +471,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		A1710000000000000000000C /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A17100000000000000000009 /* MonoCameraWidget */;
+			targetProxy = A1710000000000000000000B /* PBXContainerItemProxy */;
+		};
 		D00000000000000000000006 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = E00000000000000000000002 /* MonoCamera */;
@@ -408,13 +484,61 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		A1710000000000000000000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 35T8QD6VQW;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = MonoCameraWidget/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = MonoCamera;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.alexanderpolyakov.MonoCamera.Widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		A1710000000000000000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 35T8QD6VQW;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = MonoCameraWidget/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = MonoCamera;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.alexanderpolyakov.MonoCamera.Widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+			};
+			name = Release;
+		};
 		G00000000000000000000010 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
+				CURRENT_PROJECT_VERSION = 14;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 1.0;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;
@@ -427,7 +551,9 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
+				CURRENT_PROJECT_VERSION = 14;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 1.0;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;
@@ -523,6 +649,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		A1710000000000000000000F /* Build configuration list for PBXNativeTarget "MonoCameraWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1710000000000000000000D /* Debug */,
+				A1710000000000000000000E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		G00000000000000000000001 /* Build configuration list for PBXProject "MonoCamera" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
