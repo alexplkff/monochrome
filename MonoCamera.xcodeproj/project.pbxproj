@@ -19,6 +19,8 @@
 		B00000000000000000000049 /* RollingShutter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000049 /* RollingShutter.swift */; };
 		B00000000000000000000050 /* CameraButtonInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000050 /* CameraButtonInput.swift */; };
 		B00000000000000000000051 /* CameraKeyboardInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000051 /* CameraKeyboardInput.swift */; };
+		B00000000000000000000055 /* CameraGamepad.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000055 /* CameraGamepad.swift */; };
+		B00000000000000000000056 /* CameraGamepadInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000056 /* CameraGamepadInput.swift */; };
 		B00000000000000000000048 /* SlitScanStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000048 /* SlitScanStore.swift */; };
 		B00000000000000000000041 /* PrivacyPolicyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000041 /* PrivacyPolicyView.swift */; };
 		B00000000000000000000052 /* ProvisioningProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000052 /* ProvisioningProfile.swift */; };
@@ -98,6 +100,8 @@
 		C00000000000000000000049 /* RollingShutter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RollingShutter.swift; sourceTree = "<group>"; };
 		C00000000000000000000050 /* CameraButtonInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraButtonInput.swift; sourceTree = "<group>"; };
 		C00000000000000000000051 /* CameraKeyboardInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraKeyboardInput.swift; sourceTree = "<group>"; };
+		C00000000000000000000055 /* CameraGamepad.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraGamepad.swift; sourceTree = "<group>"; };
+		C00000000000000000000056 /* CameraGamepadInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraGamepadInput.swift; sourceTree = "<group>"; };
 		C00000000000000000000048 /* SlitScanStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SlitScanStore.swift; sourceTree = "<group>"; };
 		C00000000000000000000041 /* PrivacyPolicyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivacyPolicyView.swift; sourceTree = "<group>"; };
 		C00000000000000000000052 /* ProvisioningProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProvisioningProfile.swift; sourceTree = "<group>"; };
@@ -232,6 +236,7 @@
 				C00000000000000000000047 /* SlitScan.swift */,
 				C00000000000000000000049 /* RollingShutter.swift */,
 				C00000000000000000000050 /* CameraButtonInput.swift */,
+				C00000000000000000000055 /* CameraGamepad.swift */,
 			);
 			path = Camera;
 			sourceTree = "<group>";
@@ -296,6 +301,7 @@
 				C00000000000000000000031 /* CameraDesignPreview.swift */,
 				C00000000000000000000030 /* CameraControlsView.swift */,
 				C00000000000000000000051 /* CameraKeyboardInput.swift */,
+				C00000000000000000000056 /* CameraGamepadInput.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -429,6 +435,7 @@
 				B00000000000000000000047 /* SlitScan.swift in Sources */,
 				B00000000000000000000049 /* RollingShutter.swift in Sources */,
 				B00000000000000000000050 /* CameraButtonInput.swift in Sources */,
+				B00000000000000000000055 /* CameraGamepad.swift in Sources */,
 				B00000000000000000000048 /* SlitScanStore.swift in Sources */,
 				B00000000000000000000005 /* FilterParameters.swift in Sources */,
 				B00000000000000000000044 /* CameraDraw.swift in Sources */,
@@ -454,6 +461,7 @@
 				B00000000000000000000031 /* CameraDesignPreview.swift in Sources */,
 				B00000000000000000000030 /* CameraControlsView.swift in Sources */,
 				B00000000000000000000051 /* CameraKeyboardInput.swift in Sources */,
+				B00000000000000000000056 /* CameraGamepadInput.swift in Sources */,
 				B00000000000000000000017 /* DoubleExposureStore.swift in Sources */,
 				B00000000000000000000016 /* DoubleExposure.swift in Sources */,
 			);

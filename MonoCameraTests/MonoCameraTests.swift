@@ -3,12 +3,10 @@ import CoreImage
 import CoreGraphics
 import CoreVideo
 import CryptoTokenKit
+import GameController
 import ImageIO
 import Metal
 import UniformTypeIdentifiers
-#if os(iOS)
-import GameController
-#endif
 #if canImport(MonoCamera)
 @testable import MonoCamera
 #else
@@ -100,6 +98,119 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(MicroKeyboardLayout.custom.bindings, expected)
     }
     #endif
+
+    @MainActor
+    func testGamepadMapsLite2PhysicalButtons() async throws {
+        let controller = GCController.withExtendedGamepad()
+        let profile = try XCTUnwrap(controller.extendedGamepad)
+        let gamepad = CameraGamepad(profile)
+        let received = expectation(description: "The seven Lite 2 controls dispatch camera commands")
+        var commands: [CameraButton] = []
+        gamepad.observe { command in
+            commands.append(command)
+            if commands.count == 7 { received.fulfill() }
+            return true
+        }
+        defer { gamepad.disconnect() }
+
+        // On Lite 2 the lower face button is labelled B, and the right one is labelled A.
+        profile.buttonA.setValue(1)
+        profile.buttonA.setValue(0)
+        profile.buttonB.setValue(1)
+        profile.buttonB.setValue(0)
+        for (x, y): (Float, Float) in [(0, 1), (0, -1), (-1, 0), (1, 0)] {
+            profile.dpad.setValueForXAxis(x, yAxis: y)
+            profile.dpad.setValueForXAxis(0, yAxis: 0)
+        }
+        profile.leftShoulder.setValue(1)
+        profile.leftShoulder.setValue(0)
+        profile.rightShoulder.setValue(1)
+        profile.rightShoulder.setValue(0)
+
+        await fulfillment(of: [received], timeout: 2)
+        XCTAssertEqual(commands, [.shutter, .exposureUp, .exposureDown, .zoomOut, .zoomIn, .slitSlower, .slitFaster])
+    }
+
+    @MainActor
+    func testGamepadDisconnectStopsHeldAdjustment() async throws {
+        let controller = GCController.withExtendedGamepad()
+        let profile = try XCTUnwrap(controller.extendedGamepad)
+        let gamepad = CameraGamepad(profile)
+        let received = expectation(description: "The adjustment starts when R is pressed")
+        var commands: [CameraButton] = []
+        gamepad.observe { command in
+            commands.append(command)
+            if commands.count == 1 { received.fulfill() }
+            return true
+        }
+
+        profile.rightShoulder.setValue(1)
+        await fulfillment(of: [received], timeout: 2)
+        gamepad.disconnect()
+        try await Task.sleep(nanoseconds: 450_000_000)
+
+        XCTAssertEqual(commands, [.slitFaster])
+        XCTAssertNil(profile.rightShoulder.pressedChangedHandler)
+    }
+
+    @MainActor
+    func testGamepadThumbsticksIgnoreDriftAndUseOneDirectionAtATime() async throws {
+        let controller = GCController.withExtendedGamepad()
+        let profile = try XCTUnwrap(controller.extendedGamepad)
+        let gamepad = CameraGamepad(profile)
+        let received = expectation(description: "The sticks dispatch five camera commands")
+        var commands: [CameraButton] = []
+        gamepad.observe { command in
+            commands.append(command)
+            if commands.count == 5 { received.fulfill() }
+            return true
+        }
+        defer { gamepad.disconnect() }
+
+        for (x, y): (Float, Float) in [(0.2, 0.3), (0.6, 0.8), (0.8, 0.4), (0, 0), (0.8, 0),
+                                      (0.45, 0), (0.8, 0), (0, 0), (0.8, 0)] {
+            await moveGamepadStick(profile.leftThumbstick, x: x, y: y)
+        }
+        for (x, y): (Float, Float) in [(0, 0.9), (-0.8, 0), (0.8, 0)] {
+            await moveGamepadStick(profile.rightThumbstick, x: x, y: y)
+        }
+
+        await fulfillment(of: [received], timeout: 2)
+        XCTAssertEqual(commands, [.exposureUp, .zoomIn, .zoomIn, .slitSlower, .slitFaster])
+    }
+
+    @MainActor
+    func testGamepadStickAndDPadShareOneHeldCommand() async throws {
+        let controller = GCController.withExtendedGamepad()
+        let profile = try XCTUnwrap(controller.extendedGamepad)
+        let gamepad = CameraGamepad(profile)
+        let repeated = expectation(description: "The stick keeps repeating after the D-pad is released")
+        var commands: [CameraButton] = []
+        gamepad.observe { command in
+            commands.append(command)
+            if commands.count == 2 { repeated.fulfill() }
+            return true
+        }
+        defer { gamepad.disconnect() }
+
+        await moveGamepadStick(profile.leftThumbstick, x: 0, y: 0.9)
+        await moveGamepadStick(profile.dpad, x: 0, y: 1)
+        await moveGamepadStick(profile.dpad, x: 0, y: 0)
+        XCTAssertEqual(commands, [.exposureUp])
+        await fulfillment(of: [repeated], timeout: 2)
+        await moveGamepadStick(profile.leftThumbstick, x: 0, y: 0)
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        XCTAssertEqual(commands, [.exposureUp, .exposureUp])
+    }
+
+    @MainActor
+    private func moveGamepadStick(_ stick: GCControllerDirectionPad, x: Float, y: Float) async {
+        stick.setValueForXAxis(x, yAxis: y)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
 
     @MainActor
     func testCameraButtonInputRepeatsAdjustmentsWithoutRepeatingShutterOrZoom() async {

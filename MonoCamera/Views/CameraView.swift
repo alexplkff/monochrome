@@ -16,6 +16,7 @@ struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>
     @State private var isLoadingPhoto = false
     @State private var controlsHeight: CGFloat = 0
     @State private var keyboardConnected = false
+    @State private var gamepadConnected = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -70,6 +71,7 @@ struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>
     private var controls: some View {
         CameraControlsView(model: model, isLoadingPhoto: isLoadingPhoto,
                            keyboardConnected: $keyboardConnected, keyboardLayout: $keyboardLayout,
+                           gamepadConnected: $gamepadConnected,
                            onCameraControlAvailabilityChange: onCameraControlAvailabilityChange)
     }
 

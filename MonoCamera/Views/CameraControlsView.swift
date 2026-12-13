@@ -11,6 +11,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     let isLoadingPhoto: Bool
     @Binding var keyboardConnected: Bool
     @Binding var keyboardLayout: MicroKeyboardLayout
+    @Binding var gamepadConnected: Bool
     var onCameraControlAvailabilityChange: ((Bool) -> Void)? = nil
     @State private var showsSettings = false
     @State private var settingsDestination: SettingsDestination?
@@ -27,7 +28,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         !isLoadingPhoto && !showsSettings && settingsDestination == nil && !model.editorVisible && !model.exposureControlsVisible
             && !model.showsError && !showsLUTLibrary && profileToRename == nil
     }
-    private var cameraKeyboardAvailable: Bool {
+    private var externalCameraInputAvailable: Bool {
         scenePhase == .active && isMainCameraVisible && model.slitReviewMessage == nil
     }
     private var lensSelectionAvailable: Bool {
@@ -96,8 +97,14 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             .frame(height: CameraUIStyle.Camera.shutterRowHeight)
         }
         .background {
-            CameraKeyboardInput(isEnabled: cameraKeyboardAvailable, layout: keyboardLayout,
+            CameraKeyboardInput(isEnabled: externalCameraInputAvailable, layout: keyboardLayout,
                                 isConnected: $keyboardConnected, perform: performCameraButton)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .background {
+            CameraGamepadInput(isEnabled: externalCameraInputAvailable, isConnected: $gamepadConnected,
+                               perform: performCameraButton)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
@@ -145,7 +152,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     }
 
     private func performCameraButton(_ button: CameraButton) -> Bool {
-        guard cameraKeyboardAvailable else { return false }
+        guard externalCameraInputAvailable else { return false }
         switch button {
         case .shutter:
             guard shutterAvailable else { return false }
@@ -430,6 +437,8 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             .toggleStyle(MonochromeToggleStyle())
             Section {
                 MicroKeyboardSettingsRow(isConnected: $keyboardConnected, layout: $keyboardLayout)
+                CameraConnectionRow(title: "Геймпад", systemImage: "gamecontroller", isConnected: $gamepadConnected,
+                                    connectedTitle: "Подключён", disconnectedTitle: "Не подключён")
             }
         }
         .navigationTitle("Настройки съёмки")
@@ -689,16 +698,8 @@ private struct MicroKeyboardSettingsRow: View {
 
     var body: some View {
         Button { showsLayouts = true } label: {
-            LabeledContent {
-                Label {
-                    Text(status)
-                } icon: {
-                    Image(systemName: isConnected ? "checkmark.circle.fill" : "minus.circle.fill")
-                        .foregroundStyle(isConnected ? .green : CameraUIStyle.Palette.muted)
-                }
-            } label: {
-                Label("Внешняя клавиатура", systemImage: "keyboard")
-            }
+            CameraConnectionRow(title: "Внешняя клавиатура", systemImage: "keyboard", isConnected: $isConnected,
+                                connectedTitle: "Подключена", disconnectedTitle: "Не подключена")
         }
         .accessibilityLabel("Внешняя клавиатура")
         .accessibilityValue(status)
@@ -711,6 +712,30 @@ private struct MicroKeyboardSettingsRow: View {
         } message: {
             if !isConnected { Text("Подключите Micro в режиме K в настройках Bluetooth iPhone.") }
         }
+    }
+}
+
+private struct CameraConnectionRow: View {
+    let title: String
+    let systemImage: String
+    @Binding var isConnected: Bool
+    let connectedTitle: String
+    let disconnectedTitle: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: systemImage)
+                .frame(width: 24)
+            Text(title)
+            Spacer(minLength: 8)
+            Image(systemName: isConnected ? "checkmark.circle.fill" : "minus.circle.fill")
+                .font(.subheadline)
+                .foregroundStyle(isConnected ? .green : CameraUIStyle.Palette.muted)
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(isConnected ? connectedTitle : disconnectedTitle)
     }
 }
 
@@ -792,7 +817,8 @@ private struct ProfileNameEditor: View {
 #if DEBUG
 #Preview("Панель камеры") {
     CameraControlsView(model: CameraDesignModel(scene: .doubleExposure), isLoadingPhoto: false,
-                       keyboardConnected: .constant(false), keyboardLayout: .constant(.factory))
+                       keyboardConnected: .constant(false), keyboardLayout: .constant(.factory),
+                       gamepadConnected: .constant(false))
         .background(CameraUIStyle.Palette.background)
         .preferredColorScheme(.dark)
 }
