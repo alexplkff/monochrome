@@ -2,7 +2,7 @@ import SwiftUI
 import PhotosUI
 
 struct DoubleExposureEditorView<Model: CameraScreenModel>: View {
-    @ObservedObject var model: Model
+    let model: Model
     @Binding var exposurePhoto: PhotosPickerItem?
     let isLoadingPhoto: Bool
 
@@ -60,8 +60,9 @@ struct DoubleExposureEditorView<Model: CameraScreenModel>: View {
                                     model.retryExposure(record.id)
                                 }
                                 .disabled(model.isCapturing || model.isPreparingExposure || model.isSaveQueueFull)
-                                if record.stage == .failed {
-                                    Button("Отменить композицию", role: .destructive) { model.discardExposureFailure(record.id) }
+                                if record.canDiscard {
+                                    Button(record.stage == .abandoned ? "Удалить черновик оригинала" : "Отменить композицию",
+                                           role: .destructive) { model.discardExposureFailure(record.id) }
                                         .disabled(model.isPreparingExposure)
                                 }
                             }

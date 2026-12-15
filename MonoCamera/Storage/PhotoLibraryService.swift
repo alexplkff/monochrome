@@ -10,6 +10,14 @@ enum PhotoLibraryService {
 
     static func process(_ job: PhotoProcessingJob, engine: FilterEngine,
                         exposureStore: DoubleExposureStore? = nil) async -> PhotoProcessingOutcome {
+        if let scan = job.scan {
+            do {
+                try await scan.store.save(scan.draft, using: engine)
+                return .saved
+            } catch {
+                return .failed(error as? CameraError ?? .saveFailed)
+            }
+        }
         if let exposure = job.exposure, let exposureStore {
             guard await requestAddPermission() else {
                 try? await exposureStore.markFailed(exposure.id, originalOnly: exposure.originalOnly,
@@ -24,7 +32,7 @@ enum PhotoLibraryService {
             })
         }
         guard await requestAddPermission() else { return .failed(.libraryPermissionDenied) }
-        return await saveSingle(job, engine: engine, save: save)
+        return await saveSingle(job, engine: engine) { data, type in await save(data, type: type) }
     }
 
     static func saveSingle(_ job: PhotoProcessingJob, engine: FilterEngine,

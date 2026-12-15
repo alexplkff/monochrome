@@ -53,6 +53,7 @@ enum CameraError: LocalizedError, Sendable {
     case saveFailed
     case profileSaveFailed
     case slitDraftSaveFailed
+    case slitSaveUnconfirmed
     case slitFrameRateUnavailable
     case exposureQueueFull
 
@@ -68,6 +69,7 @@ enum CameraError: LocalizedError, Sendable {
         case .saveFailed: "Не удалось сохранить снимки в Фото."
         case .profileSaveFailed: "Не удалось сохранить изменения профиля. Попробуйте снова."
         case .slitDraftSaveFailed: "Не удалось сохранить щелевой снимок в приложении. Освободите место и повторите сохранение."
+        case .slitSaveUnconfirmed: "Проверьте наличие снимка в «Фото» перед повторным сохранением."
         case .slitFrameRateUnavailable: "Эта частота кадров недоступна для активного объектива. Выберите другую частоту."
         case .exposureQueueFull: "Завершите или повторите сохранение предыдущих композиций."
         }

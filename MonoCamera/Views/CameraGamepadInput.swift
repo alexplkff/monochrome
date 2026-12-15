@@ -2,6 +2,18 @@ import Combine
 import GameController
 import SwiftUI
 
+extension View {
+    // Route input at the screen root so the initial focus does not depend on dismissing a sheet.
+    @ViewBuilder
+    func cameraGamepadEvents() -> some View {
+        if #available(iOS 18.0, *) {
+            handlesGameControllerEvents(matching: .gamepad)
+        } else {
+            self
+        }
+    }
+}
+
 struct CameraGamepadInput: UIViewRepresentable {
     let isEnabled: Bool
     @Binding var isConnected: Bool

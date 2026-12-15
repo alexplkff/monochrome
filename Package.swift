@@ -8,9 +8,9 @@ let package = Package(
     products: [.library(name: "MonoCameraCore", targets: ["MonoCameraCore"])],
     targets: [
         .target(name: "MonoCameraCore", path: "MonoCamera",
-                exclude: ["App", "Rendering", "Views", "Info.plist",
+                exclude: ["App", "Rendering/CameraPreviewView.swift", "Views", "Info.plist",
                           "Assets.xcassets", "Camera/CameraController.swift", "PrivacyInfo.xcprivacy"],
-                sources: ["Filters/CameraDraw.swift", "Filters/FilterParameters.swift", "Filters/FilterEngine.swift", "Filters/FilmGrainFilter.swift",
+                sources: ["Rendering/MetalPreviewRenderer.swift", "Camera/CameraRun.swift", "Filters/CameraDraw.swift", "Filters/FilterParameters.swift", "Filters/FilterEngine.swift", "Filters/FilmGrainFilter.swift",
                           "Filters/DoubleExposure.swift", "Filters/CubeLUT.swift", "Filters/ViewfinderClipping.swift", "Storage/DoubleExposureStore.swift",
                           "Presets/PresetRepository.swift", "Camera/CameraError.swift", "Camera/CameraLens.swift",
                           "Camera/SlitScan.swift", "Camera/RollingShutter.swift", "Camera/CameraButtonInput.swift",

@@ -1,4 +1,8 @@
 import XCTest
+import Observation
+#if os(iOS)
+import UIKit
+#endif
 import CoreImage
 import CoreGraphics
 import CoreVideo
@@ -14,6 +18,33 @@ import UniformTypeIdentifiers
 #endif
 
 final class MonoCameraTests: XCTestCase, @unchecked Sendable {
+    func testProbeOnlySensorsThatCanSupplyAMissingNativeCrop() {
+        let ultra = CameraLensOption(lens: .ultraWide, zoomFactor: 0.5)
+        let tele = CameraLensOption(lens: .telephoto, zoomFactor: 4.15)
+        let lenses: [CameraLensOption] = [ultra, .wide, tele]
+        XCTAssertFalse(ultra.couldOfferCrop(factors: [2], among: lenses))
+        XCTAssertTrue(tele.couldOfferCrop(factors: [2], among: lenses))
+        XCTAssertFalse(tele.couldOfferCrop(factors: [1.5], among: lenses))
+        let physicalTwo = CameraLensOption(lens: .telephoto, zoomFactor: 2)
+        XCTAssertFalse(ultra.couldOfferCrop(factors: [4], among: [.wide, ultra, physicalTwo]))
+    }
+
+    func testStoppedCameraRunRejectsLatePermissionAndSessionCallbacks() throws {
+        var run = CameraRun()
+        let first = try XCTUnwrap(run.begin())
+        XCTAssertNil(run.begin())
+        run.stop()
+        XCTAssertNotEqual(run.id, first)
+        XCTAssertFalse(run.finishStart(first))
+        let second = try XCTUnwrap(run.begin())
+        XCTAssertFalse(run.finishStart(first))
+        XCTAssertNil(run.begin())
+        XCTAssertTrue(run.finishStart(second))
+        XCTAssertEqual(run.id, second)
+        run.stop()
+        XCTAssertNil(run.id)
+    }
+
     func testProvisioningProfileWarningUsesExactHourBoundaries() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let cases: [(TimeInterval, ProvisioningProfile.Warning?)] = [
@@ -78,6 +109,18 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
     }
 
     #if os(iOS)
+    func testMicroPhysicalKeyboardEventsUseCurrentBindings() {
+        let keys: [UIKeyboardHIDUsage] = [
+            .keyboardG, .keyboardC, .keyboardD, .keyboardE, .keyboardF, .keyboardK, .keyboardM
+        ]
+        XCTAssertEqual(keys.map { MicroKeyboardLayout.factory.button(for: $0) },
+                       [.shutter, .exposureUp, .exposureDown, .zoomOut, .zoomIn, .slitSlower, .slitFaster])
+        XCTAssertNil(MicroKeyboardLayout.factory.button(for: .keyboardA))
+        XCTAssertEqual(MicroKeyboardLayout.custom.button(for: .keyboardA), .shutter)
+        XCTAssertEqual(MicroKeyboardLayout.custom.button(for: .keyboardUpArrow), .exposureUp)
+        XCTAssertNil(MicroKeyboardLayout.custom.button(for: .keyboardG))
+    }
+
     func testMicroFactoryKeysTriggerCameraCommandsByPhysicalButton() {
         let expected: [(GCKeyCode, CameraButton)] = [
             (.keyG, .shutter), (.keyK, .slitSlower), (.keyM, .slitFaster),
@@ -98,6 +141,24 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(MicroKeyboardLayout.custom.bindings, expected)
     }
     #endif
+
+    @MainActor
+    func testPhoneShutterWaitsForBothKeyboardAndGamepadToDisconnect() {
+        var inputs = CameraInputConnections()
+        let lite = GCController.withExtendedGamepad()
+        XCTAssertTrue(inputs.allowsPhoneShutter(keyboardPresent: false, controllers: []))
+        // The first render can precede the connection notification.
+        XCTAssertFalse(inputs.allowsPhoneShutter(keyboardPresent: false, controllers: [lite]))
+        XCTAssertFalse(inputs.allowsPhoneShutter(keyboardPresent: true, controllers: []))
+        inputs.gamepad = true
+        XCTAssertFalse(inputs.allowsPhoneShutter(keyboardPresent: false, controllers: []))
+        inputs.keyboard = true
+        XCTAssertFalse(inputs.allowsPhoneShutter(keyboardPresent: true, controllers: [lite]))
+        inputs.gamepad = false
+        XCTAssertFalse(inputs.allowsPhoneShutter(keyboardPresent: false, controllers: []))
+        inputs.keyboard = false
+        XCTAssertTrue(inputs.allowsPhoneShutter(keyboardPresent: false, controllers: []))
+    }
 
     @MainActor
     func testGamepadMapsLite2PhysicalButtons() async throws {
@@ -341,6 +402,70 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(RollingShutterSpeed.remembered(in: defaults), 0.75)
     }
 
+    @MainActor
+    func testScanDisplayOnlyNotifiesSubscribersAtTheirOwnCadence() throws {
+        guard #available(macOS 14, *) else { throw XCTSkip("Requires Observation") }
+        @MainActor final class Observer {
+            private var needsRead = true
+            private(set) var changes = 0
+
+            func readIfNeeded(_ read: () -> Void) {
+                guard needsRead else { return }
+                needsRead = false
+                withObservationTracking(read, onChange: { [weak self] in
+                    MainActor.assumeIsolated {
+                        self?.changes += 1
+                        self?.needsRead = true
+                    }
+                })
+            }
+        }
+
+        let display = SlitScanDisplay()
+        let line = Observer(), timer = Observer(), thumbnail = Observer()
+        let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                                             bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        // Ten seconds of 30 Hz progress, 5 Hz thumbnails and a whole-second clock.
+        for tick in 1...300 {
+            line.readIfNeeded { _ = display.progress }
+            timer.readIfNeeded { _ = display.elapsedSeconds }
+            thumbnail.readIfNeeded { _ = display.preview }
+            display.updateProgress(Double(tick) / 300, elapsed: Double(tick) / 30)
+            if tick.isMultiple(of: 6) {
+                context.setFillColor(gray: CGFloat(tick) / 300, alpha: 1)
+                context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+                display.updatePreview(try XCTUnwrap(context.makeImage()))
+            }
+        }
+        XCTAssertEqual(line.changes, 300)
+        XCTAssertEqual(timer.changes, 10)
+        XCTAssertEqual(thumbnail.changes, 50)
+        XCTAssertEqual(display.elapsedSeconds, 10)
+        XCTAssertEqual(display.progress, 1)
+        XCTAssertNotNil(display.preview)
+        display.reset()
+        XCTAssertNil(display.preview)
+        XCTAssertEqual(display.progress, 0)
+        XCTAssertEqual(display.elapsedSeconds, 0)
+    }
+
+    @MainActor
+    func testFixedScanClockUsesPreviewTimeWithoutMovingLine() throws {
+        guard #available(macOS 14, *) else { throw XCTSkip("Requires Observation") }
+        let display = SlitScanDisplay()
+        withObservationTracking {
+            _ = display.progress
+        } onChange: { XCTFail("A fixed scan should not move the guide") }
+        display.updatePreview(nil, elapsed: 0.99)
+        XCTAssertEqual(display.elapsedSeconds, 0)
+        display.updatePreview(nil, elapsed: 1.05)
+        display.updatePreview(nil, elapsed: 0.98)
+        XCTAssertEqual(display.elapsedSeconds, 1)
+        display.updatePreview(nil, elapsed: 62.2)
+        XCTAssertEqual(display.elapsedSeconds, 62)
+    }
+
     func testRollingShutterSpeedCanBeSetBeforeAndDuringCapture() {
         XCTAssertTrue(SlitScanPhase.idle.allowsSpeedAdjustment)
         XCTAssertTrue(SlitScanPhase.waiting.allowsSpeedAdjustment)
@@ -476,7 +601,7 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(scan.append(first, at: 100), .accepted)
         XCTAssertEqual(scan.append(second, at: 100.75), .accepted)
         XCTAssertEqual(scan.append(first, at: 101.75), .interrupted)
-        let image = try XCTUnwrap(scan.image)
+        let image = try XCTUnwrap(scan.finish())
         XCTAssertEqual(image.height, 1)
         XCTAssertEqual(image.width, 4)
         XCTAssertEqual(image.columns, first + first + first + second)
@@ -485,13 +610,13 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
     func testSlitScanPreservesOneColumnAndStopsAtConfiguredDuration() throws {
         var scan = SlitScanAccumulator(pixelsPerSecond: 4, maximumDuration: 0.75)
         let column = Data([10, 20, 30, 255])
-        XCTAssertNil(scan.image)
+        XCTAssertNil(scan.finish())
         XCTAssertEqual(scan.append(column, at: 5), .accepted)
-        XCTAssertEqual(scan.image?.width, 1)
+        XCTAssertEqual(scan.finish()?.width, 1)
         XCTAssertEqual(scan.append(column, at: 5.5), .accepted)
         XCTAssertEqual(scan.append(column, at: 5.75), .limit)
-        XCTAssertEqual(scan.image?.width, 3)
-        XCTAssertEqual(scan.image?.columns.count, 12)
+        XCTAssertEqual(scan.finish()?.width, 3)
+        XCTAssertEqual(scan.finish()?.columns.count, 12)
     }
 
     func testSlitScanLongDurationContinuesPastPreviousBufferLimit() {
@@ -503,7 +628,7 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
                 return XCTFail("A 600-second scan stopped at \(time) seconds")
             }
         }
-        XCTAssertEqual(scan.image?.width, 1921)
+        XCTAssertEqual(scan.finish()?.width, 1921)
     }
 
     func testSlitScanFrameRateControlsWidthWithoutChangingDuration() {
@@ -517,7 +642,7 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
                 XCTAssertEqual(scan.append(column, at: Double(frame) / 60), .accepted)
             }
             XCTAssertEqual(scan.append(column, at: 2), .limit)
-            XCTAssertEqual(scan.image?.width, expectedWidth)
+            XCTAssertEqual(scan.finish()?.width, expectedWidth)
         }
     }
 
@@ -529,7 +654,90 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(scan.append(column, at: Double(frame) / 30), .accepted)
         }
         XCTAssertEqual(scan.append(column, at: 600), .limit)
-        XCTAssertEqual(scan.image?.width, SlitScanConfiguration.maximumJPEGWidth)
+        XCTAssertEqual(scan.finish()?.width, SlitScanConfiguration.maximumJPEGWidth)
+    }
+
+    private func makeSpilledDraft() throws -> SlitScanDraft {
+        var scan = SlitScanAccumulator(pixelsPerSecond: 4, maximumDuration: 600)
+        for i in 0..<1200 {
+            let strip = Data(repeating: UInt8(i % 255), count: 1920 * 4)
+            XCTAssertEqual(scan.append(strip, at: Double(i) / 4), .accepted)
+        }
+        return SlitScanDraft(id: UUID(), image: try XCTUnwrap(scan.finish()), parameters: .initialAA,
+                             grainSeed: 42, wasInterrupted: false)
+    }
+
+    func testSpilledPassPublishesSameFileAndSurvivesTemporaryCleanup() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = SlitScanStore(directory: directory)
+        let temporary: URL
+        let job: SlitScanJob
+        do {
+            let draft = try makeSpilledDraft()
+            temporary = try XCTUnwrap(draft.image.backingFile?.url)
+            let pixels = directory.appendingPathComponent(draft.id.uuidString + ".bgra")
+            let original = try FileManager.default.attributesOfItem(atPath: temporary.path)
+            job = try await store.stage(draft)
+            let published = try FileManager.default.attributesOfItem(atPath: pixels.path)
+            let inode = try XCTUnwrap(original[.systemFileNumber] as? NSNumber)
+            XCTAssertEqual(published[.systemFileNumber] as? NSNumber, inode, "No second pixel file")
+            XCTAssertEqual(job.draft.image.columns, draft.image.columns)
+            XCTAssertNil(job.draft.image.backingFile)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: temporary.path))
+        let restored = try await SlitScanStore(directory: directory).load()
+        XCTAssertEqual(restored?.0.image.columns, job.draft.image.columns)
+        XCTAssertEqual(restored?.0.image.columns.count, 1200 * 1920 * 4)
+        try await store.discard()
+        XCTAssertEqual(job.draft.image.columns.last, UInt8(1199 % 255))
+    }
+
+    func testSpilledPassCanRetryAfterManifestFailureAndFallBackWithoutTemporaryName() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = SlitScanStore(directory: directory)
+        let draft = try makeSpilledDraft()
+        let temporary = try XCTUnwrap(draft.image.backingFile?.url)
+        let pixels = directory.appendingPathComponent(draft.id.uuidString + ".bgra")
+        let manifest = directory.appendingPathComponent("draft.plist")
+        try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: true)
+        try Data([1]).write(to: manifest.appendingPathComponent("block"))
+        do {
+            try await store.persist(draft)
+            XCTFail("Cannot publish a manifest over a non-empty directory")
+        } catch {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: pixels.path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: temporary.path))
+        }
+        try FileManager.default.removeItem(at: manifest)
+        // The mapped bytes must still work if iOS purges the temporary directory.
+        try FileManager.default.removeItem(at: temporary)
+        let job = try await store.stage(draft)
+        XCTAssertEqual(job.draft.image.columns, draft.image.columns)
+        XCTAssertEqual(job.draft.grainSeed, draft.grainSeed)
+    }
+
+    func testSpilledSlitScanPreviewAndFinalImageMatchOriginalColumns() throws {
+        var scan = SlitScanAccumulator(pixelsPerSecond: 4, maximumDuration: 600)
+        var bytes = Data()
+        for i in 0..<1200 {
+            var strip = Data(repeating: UInt8(i % 255), count: 1920 * 4)
+            strip[3] = 255
+            XCTAssertEqual(scan.append(strip, at: Double(i) / 4), .accepted)
+            bytes.append(strip)
+        }
+        let expected = SlitScanImage(height: 1920, columns: bytes)
+        let preview = try XCTUnwrap(scan.preview(maxDimension: 420))
+        let actual = try XCTUnwrap(scan.finish())
+        XCTAssertEqual(actual.columns, bytes)
+        let engine = try grainEngine()
+        XCTAssertEqual(pixels(preview, engine: engine), pixels(expected.image(maxDimension: 420), engine: engine))
+        let color = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let reference = CIImage(bitmapData: bytes, bytesPerRow: 1920 * 4,
+                                size: CGSize(width: 1920, height: 1200), format: .BGRA8, colorSpace: color)
+        XCTAssertEqual(actual.image().extent.size, CGSize(width: 1200, height: 1920))
+        XCTAssertEqual(pixels(actual.image(), engine: engine), pixels(reference.oriented(.leftMirrored), engine: engine))
     }
 
     func testSlitScanCenterColumnMatchesPortraitPreviewRotation() throws {
@@ -568,6 +776,58 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
             }
             XCTAssertEqual(actualBytes, expectedBytes)
         }
+    }
+
+    func testLegacySlitDraftMigratesWithoutLosingOrientationOrPixels() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let pixels = Data(repeating: 127, count: 256 * 256 * 4)
+        let image = SlitScanImage(height: 256, columns: pixels, rollingOrientation: .portrait)
+        let draft = SlitScanDraft(id: UUID(), image: image, parameters: .initialAA, grainSeed: 3, wasInterrupted: true)
+        let url = directory.appendingPathComponent("draft.plist")
+        try PropertyListEncoder().encode(draft).write(to: url)
+        let store = SlitScanStore(directory: directory)
+        let legacy = try await store.load()
+        XCTAssertEqual(legacy?.0.image.columns, pixels)
+        try await store.persist(draft)
+        XCTAssertLessThan(try Data(contentsOf: url).count, 4096)
+        let restored = try await store.load()
+        XCTAssertEqual(restored?.0.image.rollingOrientation, .portrait)
+        XCTAssertEqual(restored?.0.image.columns, pixels)
+        try await store.discard()
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+
+    func testRecoveryKeepsEachScanReceiptSeparateFromLegacyDraft() async throws {
+        struct Receipt: Codable {
+            let id: UUID
+            let state: SlitScanStore.SaveState
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let root = SlitScanStore(directory: directory)
+        let image = SlitScanImage(height: 1, columns: Data([1, 2, 3, 255]))
+        let legacy = SlitScanDraft(id: UUID(), image: image, parameters: .initialAA, grainSeed: 1, wasInterrupted: true)
+        try await root.persist(legacy)
+        var expected: [UUID: SlitScanStore.SaveState] = [legacy.id: .pending]
+        for state in [SlitScanStore.SaveState.saving, .failed, .saved] {
+            let id = UUID()
+            let draft = SlitScanDraft(id: id, image: image, parameters: .initialAA, grainSeed: 2, wasInterrupted: false)
+            try await root.store(for: id).persist(draft)
+            let receipt = try PropertyListEncoder().encode(Receipt(id: id, state: state))
+            try receipt.write(to: directory.appendingPathComponent(id.uuidString).appendingPathComponent("receipt.plist"))
+            if state != .saved { expected[id] = state }
+        }
+        var actual = [UUID: SlitScanStore.SaveState]()
+        for store in try await SlitScanStore(directory: directory).recoveryStores() {
+            if let (draft, state) = try await store.load() {
+                actual[draft.id] = state
+                try await store.discard()
+            }
+        }
+        XCTAssertEqual(actual, expected)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 
     func testSlitScanDraftSurvivesStoreRelaunch() async throws {
@@ -1020,19 +1280,27 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(macro.canUseMacro(at: .wide, supportsRAW: nil))
     }
 
-    func testAutoMacroCanChangeSwitchingPolicyOnTheSameOneTimesInput() {
+    func testAutoMacroStartsOnPhysicalWideUntilEnabled() {
         var macro = AutoMacroState()
-        XCTAssertEqual(macro.inputMode(at: .wide, supportsRAW: nil), .mainOnly)
+        XCTAssertEqual(macro.inputMode(at: .wide, supportsRAW: nil), .physical)
 
         macro.update(enabled: true, allowed: true, requiresRAW: false)
         XCTAssertEqual(macro.inputMode(at: .wide, supportsRAW: nil), .automatic)
         macro.update(enabled: false, allowed: true, requiresRAW: false)
-        XCTAssertEqual(macro.inputMode(at: .wide, supportsRAW: nil), .mainOnly)
+        XCTAssertEqual(macro.inputMode(at: .wide, supportsRAW: true), .physical)
+    }
+
+    func testAutoMacroCanChangeSwitchingPolicyOnTheSameOneTimesInput() {
+        var macro = AutoMacroState()
+        macro.update(enabled: true, allowed: true, requiresRAW: false)
+        XCTAssertEqual(macro.inputMode(at: .wide, supportsRAW: nil, usingVirtualCamera: true), .automatic)
+        macro.update(enabled: false, allowed: true, requiresRAW: false)
+        XCTAssertEqual(macro.inputMode(at: .wide, supportsRAW: nil, usingVirtualCamera: true), .mainOnly)
 
         macro.update(enabled: false, allowed: true, requiresRAW: true)
-        XCTAssertEqual(macro.inputMode(at: .wide, supportsRAW: true), .physical)
+        XCTAssertEqual(macro.inputMode(at: .wide, supportsRAW: true, usingVirtualCamera: true), .physical)
         macro.update(enabled: false, allowed: false, requiresRAW: false)
-        XCTAssertEqual(macro.inputMode(at: .wide, supportsRAW: nil), .physical)
+        XCTAssertEqual(macro.inputMode(at: .wide, supportsRAW: nil, usingVirtualCamera: true), .physical)
     }
 
     func testNativeLensOptionsUseTheReportedFactorOnEachPhysicalCamera() {
@@ -1190,6 +1458,12 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         var changed = FilterParameters.initialAA
         changed.masterLevels.set(1, to: 0.25)
         XCTAssertGreaterThan(value(changed), value(.initialAA))
+        let prepared = engine.preparePreview(changed)
+        var other = changed
+        other.masterLevels.set(1, to: 0.75)
+        _ = engine.preparePreview(other)
+        let restored = engine.previewTone(to: gray, prepared: prepared)
+        XCTAssertEqual(pixels(restored, engine: engine).first, value(changed))
     }
 
     func testTapFocusMapsPortraitImageAndIgnoresBlackBars() throws {
@@ -1226,7 +1500,53 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(zoomedTap.y, tap.y, accuracy: 0.001)
     }
 
-    #if canImport(MonoCamera)
+    @MainActor
+    func testPreviewDrawsLatestFrameOnDemandAndDoesNotReencodeIt() async throws {
+        guard let renderer = MetalPreviewRenderer() else { throw XCTSkip("Metal unavailable") }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
+                                                                  width: 2, height: 4, mipmapped: false)
+        descriptor.storageMode = .shared
+        descriptor.usage = [.renderTarget, .shaderWrite, .shaderRead]
+        let texture = try XCTUnwrap(renderer.device.makeTexture(descriptor: descriptor))
+        renderer.update(parameters: .initialAA)
+        for index in 1...120 {
+            let values = [UInt8](repeating: index == 120 ? 255 : 0, count: 8)
+            renderer.submit(try rollingFrame(width: 4, height: 2, values: values))
+        }
+        let done = expectation(description: "GPU completed a single on-demand render")
+        var generation: UInt64?
+        for _ in 0..<100 {
+            generation = renderer.draw(after: nil) {
+                MetalPreviewRenderer.Target(texture: texture, scale: 1) { buffer in
+                    XCTAssertFalse(Thread.isMainThread)
+                    buffer.addCompletedHandler { finished in
+                        XCTAssertEqual(finished.status, .completed)
+                        done.fulfill()
+                    }
+                }
+            }
+            if generation != nil { break }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        let drawn = try XCTUnwrap(generation)
+        await fulfillment(of: [done], timeout: 5)
+        var pixels = [UInt8](repeating: 0, count: 32)
+        pixels.withUnsafeMutableBytes {
+            texture.getBytes($0.baseAddress!, bytesPerRow: 8, from: MTLRegionMake2D(0, 0, 2, 4), mipmapLevel: 0)
+        }
+        XCTAssertGreaterThan(pixels[0], 200, "The last frame is white, earlier frames were black")
+        XCTAssertNil(renderer.draw(after: drawn) { XCTFail("Unchanged frame requested a drawable"); return nil })
+        // A missing drawable must give back its slot, even after repeated failures.
+        var requests = 0
+        for _ in 0..<4 {
+            XCTAssertNil(renderer.draw(after: nil) { requests += 1; return nil })
+        }
+        XCTAssertEqual(requests, 4)
+        renderer.clear()
+        XCTAssertNil(renderer.frameSize)
+        XCTAssertNil(renderer.draw(after: nil) { XCTFail("Cleared frame requested a drawable"); return nil })
+    }
+
     func testPreviewKeepsPortraitSizeAcrossCameraFormatChanges() throws {
         guard let renderer = MetalPreviewRenderer() else { throw XCTSkip("Metal unavailable") }
         let portrait = CGSize(width: 480, height: 640)
@@ -1238,7 +1558,29 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(renderer.frameSize, portrait, "Preview of \(width)×\(height) buffer")
         }
     }
-    #endif
+
+    func testWideSlitJPEGKeepsFirstLastAndPartialStripInOrder() throws {
+        let engine = try grainEngine()
+        let width = 16_385
+        let height = 81
+        var pixelsBGRA = Data(count: height * 4)
+        for row in 0..<height {
+            let level = UInt8(row * 3)
+            pixelsBGRA.replaceSubrange(row * 4..<(row * 4 + 4), with: [level, level, level, 255])
+        }
+        var columns = Data()
+        for _ in 0..<width { columns.append(pixelsBGRA) }
+        let source = SlitScanImage(height: height, columns: columns).image()
+        let data = try engine.jpeg(from: source, parameters: .initialAA, grainSeed: 1)
+        let decoded = try XCTUnwrap(CIImage(data: data))
+        XCTAssertEqual(decoded.extent.size, CGSize(width: width, height: height))
+        let bytes = pixels(decoded, engine: engine)
+        for y in 0..<height {
+            for x in [0, width / 2, width - 1] {
+                XCTAssertEqual(Int(bytes[(y * width + x) * 4]), y * 3, accuracy: 4)
+            }
+        }
+    }
 
     func testLandscapeJPEGExportAppliesOrientationExactlyOnce() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal unavailable") }
@@ -1269,6 +1611,101 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
                 XCTAssertLessThan(bytes[20 * 4], bytes[100 * 4])
             }
         }
+    }
+
+    @MainActor
+    func testResponsiveShutterKeepsCaptureOrderAndIgnoresLateCallbacks() async throws {
+        let processor = ControlledPhotoProcessor()
+        let queue = PhotoProcessingQueue { job in await processor.process(job) }
+        let drained = expectation(description: "Two completed frames")
+        queue.onStateChange = { state in if state.pendingCount == 0 { drained.fulfill() } }
+        let first = try XCTUnwrap(queue.beginCapture())
+        XCTAssertEqual(queue.state.savingCount, 0)
+        queue.releaseShutter(first)
+        XCTAssertTrue(queue.state.isCapturing, "Lens and mode changes must still wait")
+        XCTAssertTrue(queue.state.canCapture)
+        let second = try XCTUnwrap(queue.beginCapture())
+        queue.releaseShutter(first)
+        XCTAssertNil(queue.beginCapture(), "An old callback must not release a new shutter")
+        queue.finishCapture(second, original: Data([2]), parameters: .initialAA)
+        XCTAssertEqual(queue.state.savingCount, 1)
+        XCTAssertEqual(queue.state.pendingCount, 2)
+        let third = try XCTUnwrap(queue.beginCapture())
+        queue.releaseShutter(third)
+        XCTAssertNil(queue.beginCapture())
+        queue.finishCapture(first, original: Data([1]), parameters: .initialAA)
+        queue.cancelCapture(first)
+        queue.cancelCapture(third)
+        await processor.waitUntilStarted(1)
+        await processor.completeFirst(.saved)
+        await processor.waitUntilStarted(2)
+        await processor.completeFirst(.saved)
+        await fulfillment(of: [drained], timeout: 3)
+        let jobs = await processor.startedJobs
+        XCTAssertEqual(jobs.map(\.original), [Data([1]), Data([2])])
+        XCTAssertTrue(queue.state.canCapture)
+    }
+
+    @MainActor
+    func testLateFailureUnblocksNextFrameAndPressureWaitsForDrain() async throws {
+        let processor = ControlledPhotoProcessor()
+        let queue = PhotoProcessingQueue { job in await processor.process(job) }
+        let drained = expectation(description: "Next frame saved")
+        queue.onStateChange = { state in if state.pendingCount == 0 { drained.fulfill() } }
+        let first = try XCTUnwrap(queue.beginCapture())
+        queue.releaseShutter(first)
+        let second = try XCTUnwrap(queue.beginCapture())
+        queue.handleMemoryWarning()
+        queue.finishCapture(second, original: Data([2]), parameters: .initialAA)
+        queue.cancelCapture(first)
+        XCTAssertFalse(queue.state.canCapture)
+        await processor.waitUntilStarted(1)
+        await processor.completeFirst(.saved)
+        await fulfillment(of: [drained], timeout: 3)
+        XCTAssertTrue(queue.state.canCapture)
+    }
+
+    @MainActor
+    func testSlowScanSaveAllowsAnotherPassAndKeepsFailedDraftIndependent() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let root = SlitScanStore(directory: directory)
+        let processor = ControlledPhotoProcessor()
+        let queue = PhotoProcessingQueue { job in await processor.process(job) }
+        let drained = expectation(description: "Both scans processed")
+        queue.onStateChange = { state in if state.pendingCount == 0 { drained.fulfill() } }
+        var failed: SlitScanJob?
+        queue.onCompletion = { job, outcome in if case .failed = outcome { failed = job.scan } }
+        var ids = [UUID]()
+        for index in 1...2 {
+            let id = try XCTUnwrap(queue.beginCapture())
+            ids.append(id)
+            let store = root.store(for: id)
+            let image = SlitScanImage(height: 1, columns: Data([UInt8(index), 2, 3, 255]),
+                                      rollingOrientation: index == 1 ? .portrait : nil)
+            let draft = SlitScanDraft(id: id, image: image, parameters: .initialAA,
+                                      grainSeed: UInt32(index), wasInterrupted: false)
+            let scan = try await store.stage(draft)
+            queue.finishCapture(id, job: PhotoProcessingJob(scan: scan))
+            XCTAssertTrue(queue.state.canCapture)
+            if index == 1 { await processor.waitUntilStarted(1) }
+        }
+        XCTAssertEqual(queue.state.savingCount, 2)
+        await processor.completeFirst(.failed(.saveFailed))
+        await processor.waitUntilStarted(2)
+        let jobs = await processor.startedJobs
+        XCTAssertEqual(jobs.compactMap { $0.scan?.draft.id }, ids)
+        XCTAssertEqual(failed?.draft.id, ids[0])
+        try await root.store(for: ids[1]).discard()
+        await processor.completeFirst(.saved)
+        await fulfillment(of: [drained], timeout: 3)
+        var restored = [SlitScanDraft]()
+        for store in try await SlitScanStore(directory: directory).recoveryStores() {
+            if let (draft, _) = try await store.load() { restored.append(draft) }
+        }
+        XCTAssertEqual(restored.map(\.id), [ids[0]])
+        XCTAssertEqual(restored.first?.image.columns, Data([1, 2, 3, 255]))
+        XCTAssertEqual(restored.first?.image.rollingOrientation, .portrait)
     }
 
     @MainActor
@@ -1355,6 +1792,23 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         await processor.completeFirst(.saved)
         await fulfillment(of: [drained], timeout: 3)
         XCTAssertTrue(queue.state.canCapture)
+    }
+
+    func testPresetChangesRollBackWhenFileCannotBeReplaced() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let repo = PresetRepository(url: url)
+        let profile = try XCTUnwrap(repo.create())
+        let previous = repo.state.presets
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        XCTAssertFalse(repo.select(0))
+        XCTAssertNil(repo.create())
+        XCTAssertFalse(repo.setName("Test", for: profile.number))
+        XCTAssertFalse(repo.rename(profile.number, to: 5))
+        XCTAssertFalse(repo.delete(profile.number))
+        XCTAssertEqual(repo.state.presets, previous)
+        XCTAssertEqual(repo.state.selectedNumber, profile.number)
     }
 
     func testGrainSettingsPersistPerProfileAndNewProfilesKeepFactoryDefaults() throws {

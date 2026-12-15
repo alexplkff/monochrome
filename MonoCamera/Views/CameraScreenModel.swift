@@ -1,8 +1,9 @@
 import SwiftUI
 
 @MainActor
-final class CameraHistogram: ObservableObject {
-    @Published var bins: [[Float]]
+@Observable
+final class CameraHistogram {
+    var bins: [[Float]]
 
     init(bins: [[Float]] = Array(repeating: Array(repeating: 0, count: 64), count: 4)) {
         self.bins = bins
@@ -11,7 +12,7 @@ final class CameraHistogram: ObservableObject {
 
 // Только состояние и действия, используемые интерфейсом. Представления не создают сервисы камеры.
 @MainActor
-protocol CameraScreenModel: ObservableObject {
+protocol CameraScreenModel: AnyObject, Observable {
     var presets: [FilterPreset] { get }
     var selectedNumber: Int { get }
     var draft: FilterParameters { get }
@@ -43,8 +44,7 @@ protocol CameraScreenModel: ObservableObject {
     var slitPhase: SlitScanPhase { get }
     var slitPreview: CGImage? { get }
     var slitFrameSize: CGSize? { get }
-    var slitElapsed: TimeInterval { get }
-    var rollingShutterProgress: Double { get }
+    var scanDisplay: SlitScanDisplay { get }
     var rollingShutterDuration: TimeInterval { get }
     var rollingShutterSpeed: Double { get }
     var slitFrameRate: SlitScanFrameRate { get }
@@ -105,6 +105,7 @@ protocol CameraScreenModel: ObservableObject {
     func setRollingShutterDuration(_ duration: TimeInterval)
     func setRollingShutterSpeed(_ speed: Double)
     func retrySlitSave()
+    func setHistogramVisible(_ visible: Bool)
     func discardSlitDraft()
     func updateExposureSettings(_ update: (inout DoubleExposureSettings) -> Void)
     func importExposureFirst(_ data: Data) async
@@ -115,6 +116,11 @@ protocol CameraScreenModel: ObservableObject {
 }
 
 extension CameraScreenModel {
+    var usingDrawSettings: Bool { drawSummary != nil || isApplyingDraw }
+    var lensSelectionAvailable: Bool {
+        !usingDrawSettings && cameraReady && !isCapturing && !isSwitchingLens
+    }
+
     var usesSlitCapture: Bool { captureMode.usesSlitCapture }
 
     var displayDraft: FilterParameters {

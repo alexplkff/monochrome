@@ -7,7 +7,7 @@ enum ProfileLevelsDisplay: Hashable {
 
 struct ProfileLevelsView<LiveFrame: View>: View {
     let parameters: FilterParameters
-    @ObservedObject var histogram: CameraHistogram
+    let histogram: CameraHistogram
     @Binding var levelChannel: LevelChannel
     @Binding var display: ProfileLevelsDisplay
     let onUpdate: (LevelChannel, Int, Float) -> Void
@@ -48,7 +48,8 @@ struct ProfileLevelsView<LiveFrame: View>: View {
                 switch display {
                 case .histogram:
                     GeometryReader { geometry in
-                        levelsGraph
+                        LevelsGraph(histogram: histogram, levelChannel: levelChannel,
+                                    levels: parameters.levels(for: levelChannel))
                             .contentShape(Rectangle())
                             .gesture(graphGesture(width: geometry.size.width))
                     }
@@ -89,45 +90,6 @@ struct ProfileLevelsView<LiveFrame: View>: View {
         }
     }
 
-    private var levelsGraph: some View {
-        Canvas { context, size in
-            let bounds = CGRect(origin: .zero, size: size)
-            context.fill(Path(bounds), with: .color(CameraUIStyle.Palette.graphBackground))
-            for index in 1..<CameraUIStyle.Levels.gridDivisions {
-                let x = size.width * CGFloat(index) / CGFloat(CameraUIStyle.Levels.gridDivisions)
-                let y = size.height * CGFloat(index) / CGFloat(CameraUIStyle.Levels.gridDivisions)
-                context.stroke(Path { path in
-                    path.move(to: CGPoint(x: x, y: 0)); path.addLine(to: CGPoint(x: x, y: size.height))
-                    path.move(to: CGPoint(x: 0, y: y)); path.addLine(to: CGPoint(x: size.width, y: y))
-                }, with: .color(CameraUIStyle.Palette.graphGrid), lineWidth: CameraUIStyle.Levels.graphStroke)
-            }
-            let bins = histogram.bins[levelChannel.rawValue]
-            var histogram = Path()
-            histogram.move(to: CGPoint(x: 0, y: size.height))
-            for (index, value) in bins.enumerated() {
-                histogram.addLine(to: CGPoint(x: size.width * CGFloat(index) / CGFloat(max(1, bins.count - 1)),
-                                              y: size.height * (1 - CGFloat(value))))
-            }
-            histogram.addLine(to: CGPoint(x: size.width, y: size.height))
-            histogram.closeSubpath()
-            context.fill(histogram, with: .color(CameraUIStyle.Palette.channel(levelChannel).opacity(CameraUIStyle.Palette.channelFillOpacity)))
-            context.stroke(Path { path in
-                path.move(to: CGPoint(x: 0, y: size.height))
-                path.addLine(to: CGPoint(x: size.width, y: 0))
-            }, with: .color(CameraUIStyle.Palette.graphGuide), lineWidth: CameraUIStyle.Levels.graphStroke)
-            let levels = parameters.levels(for: levelChannel)
-            var curve = Path()
-            for index in 0...128 {
-                let input = Float(index) / 128
-                let point = CGPoint(x: size.width * CGFloat(input),
-                                    y: size.height * (1 - CGFloat(levels.map(input))))
-                if index == 0 { curve.move(to: point) } else { curve.addLine(to: point) }
-            }
-            context.stroke(curve, with: .color(CameraUIStyle.Palette.channel(levelChannel)), lineWidth: CameraUIStyle.Levels.curveStroke)
-            context.stroke(Path(bounds), with: .color(CameraUIStyle.Palette.graphBorder), lineWidth: CameraUIStyle.Levels.graphStroke)
-        }
-        .accessibilityLabel("Гистограмма и кривая уровней: \(levelChannel.label)")
-    }
     private func graphGesture(width: CGFloat) -> some Gesture {
 
         DragGesture(minimumDistance: 0)
@@ -195,6 +157,51 @@ struct ProfileLevelsView<LiveFrame: View>: View {
             }
             .coordinateSpace(name: "levelBar")
         }
+    }
+}
+
+private struct LevelsGraph: View {
+    let histogram: CameraHistogram
+    let levelChannel: LevelChannel
+    let levels: LevelAdjustment
+
+    var body: some View {
+        let bins = histogram.bins[levelChannel.rawValue]
+        Canvas { context, size in
+            let bounds = CGRect(origin: .zero, size: size)
+            context.fill(Path(bounds), with: .color(CameraUIStyle.Palette.graphBackground))
+            for index in 1..<CameraUIStyle.Levels.gridDivisions {
+                let x = size.width * CGFloat(index) / CGFloat(CameraUIStyle.Levels.gridDivisions)
+                let y = size.height * CGFloat(index) / CGFloat(CameraUIStyle.Levels.gridDivisions)
+                context.stroke(Path { path in
+                    path.move(to: CGPoint(x: x, y: 0)); path.addLine(to: CGPoint(x: x, y: size.height))
+                    path.move(to: CGPoint(x: 0, y: y)); path.addLine(to: CGPoint(x: size.width, y: y))
+                }, with: .color(CameraUIStyle.Palette.graphGrid), lineWidth: CameraUIStyle.Levels.graphStroke)
+            }
+            var histogram = Path()
+            histogram.move(to: CGPoint(x: 0, y: size.height))
+            for (index, value) in bins.enumerated() {
+                histogram.addLine(to: CGPoint(x: size.width * CGFloat(index) / CGFloat(max(1, bins.count - 1)),
+                                              y: size.height * (1 - CGFloat(value))))
+            }
+            histogram.addLine(to: CGPoint(x: size.width, y: size.height))
+            histogram.closeSubpath()
+            context.fill(histogram, with: .color(CameraUIStyle.Palette.channel(levelChannel).opacity(CameraUIStyle.Palette.channelFillOpacity)))
+            context.stroke(Path { path in
+                path.move(to: CGPoint(x: 0, y: size.height))
+                path.addLine(to: CGPoint(x: size.width, y: 0))
+            }, with: .color(CameraUIStyle.Palette.graphGuide), lineWidth: CameraUIStyle.Levels.graphStroke)
+            var curve = Path()
+            for index in 0...128 {
+                let input = Float(index) / 128
+                let point = CGPoint(x: size.width * CGFloat(input),
+                                    y: size.height * (1 - CGFloat(levels.map(input))))
+                if index == 0 { curve.move(to: point) } else { curve.addLine(to: point) }
+            }
+            context.stroke(curve, with: .color(CameraUIStyle.Palette.channel(levelChannel)), lineWidth: CameraUIStyle.Levels.curveStroke)
+            context.stroke(Path(bounds), with: .color(CameraUIStyle.Palette.graphBorder), lineWidth: CameraUIStyle.Levels.graphStroke)
+        }
+        .accessibilityLabel("Гистограмма и кривая уровней: \(levelChannel.label)")
     }
 }
 

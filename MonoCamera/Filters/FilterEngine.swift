@@ -9,7 +9,8 @@ import UniformTypeIdentifiers
 final class FilterEngine: @unchecked Sendable {
     let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     let context: CIContext
-    let supportsGrain: Bool
+    private let device: MTLDevice
+    var supportsGrain: Bool { (try? FilmGrainFilter.prepare(device: device)) != nil }
     private let cubeLock = NSLock()
     private var cachedParameters: FilterParameters?
     private var cachedCube: Data?
@@ -18,19 +19,36 @@ final class FilterEngine: @unchecked Sendable {
     private var cachedLUT: (id: String, data: Data)?
 
     init(metalDevice: MTLDevice, lutStore: CubeLUTStore = CubeLUTStore()) {
+        self.device = metalDevice
         self.lutStore = lutStore
         context = CIContext(mtlDevice: metalDevice, options: [
             .workingColorSpace: colorSpace,
             .outputColorSpace: colorSpace,
             .cacheIntermediates: false
         ])
-        do {
-            try FilmGrainFilter.prepare(device: metalDevice)
-            supportsGrain = true
-        } catch {
-            supportsGrain = false
-            NSLog("Film grain pipeline failed: %@", String(describing: error))
-        }
+    }
+
+    // The renderer retains a snapshot, so an export using a different profile cannot
+    // evict the data that the next viewfinder frame needs.
+    struct PreviewTone: Sendable {
+        let parameters: FilterParameters
+        fileprivate let lut: Data?
+        fileprivate let cube: Data?
+    }
+
+    func preparePreview(_ parameters: FilterParameters) -> PreviewTone {
+        let lut = parameters.lut.flatMap { $0.amount > 0 ? try? lookupData(for: $0.reference) : nil }
+        let cube = parameters.hasLevels && !parameters.usesColorLUT ? cubeData(for: parameters) : nil
+        return PreviewTone(parameters: parameters, lut: lut, cube: cube)
+    }
+
+    func previewTone(to image: CIImage, prepared: PreviewTone) -> CIImage {
+        let parameters = prepared.parameters
+        let source = prepared.lut.flatMap {
+            try? applyExternalLUT(to: image, adjustment: parameters.lut, data: $0)
+        } ?? image
+        return parameters.usesColorLUT ? source :
+            applyMonochrome(to: source, parameters: parameters, cube: prepared.cube)
     }
 
     func apply(_ image: CIImage, parameters: FilterParameters, compare: Bool = false,
@@ -42,8 +60,7 @@ final class FilterEngine: @unchecked Sendable {
     }
 
     func previewTone(to image: CIImage, parameters: FilterParameters) -> CIImage {
-        let source = (try? applyExternalLUT(to: image, adjustment: parameters.lut)) ?? image
-        return applyProfileTone(to: source, parameters: parameters)
+        previewTone(to: image, prepared: preparePreview(parameters))
     }
 
     func previewGrain(to image: CIImage, parameters: FilterParameters, seed: UInt32 = 713_021) -> CIImage {
@@ -56,13 +73,13 @@ final class FilterEngine: @unchecked Sendable {
         parameters.usesColorLUT ? image : applyMonochrome(to: image, parameters: parameters)
     }
 
-    private func applyExternalLUT(to image: CIImage, adjustment: LUTAdjustment?) throws -> CIImage {
+    private func applyExternalLUT(to image: CIImage, adjustment: LUTAdjustment?, data: Data? = nil) throws -> CIImage {
         guard let adjustment, adjustment.amount > 0 else { return image }
         let reference = adjustment.reference
         let filter = CIFilter.colorCube() // Both the working space and the imported LUT use sRGB.
         filter.inputImage = image
         filter.cubeDimension = Float(reference.dimension)
-        filter.cubeData = try lookupData(for: reference)
+        filter.cubeData = try data ?? lookupData(for: reference)
         guard let transformed = filter.outputImage else { throw CubeLUTError.unavailable }
         if adjustment.amount == 1 { return transformed }
         let mix = CIFilter.mix()
@@ -82,12 +99,12 @@ final class FilterEngine: @unchecked Sendable {
         return data
     }
 
-    private func applyMonochrome(to image: CIImage, parameters: FilterParameters) -> CIImage {
+    private func applyMonochrome(to image: CIImage, parameters: FilterParameters, cube: Data? = nil) -> CIImage {
         let monochrome: CIImage
         if parameters.hasLevels {
             monochrome = image.applyingFilter("CIColorCube", parameters: [
                 "inputCubeDimension": 32,
-                "inputCubeData": cubeData(for: parameters)
+                "inputCubeData": cube ?? cubeData(for: parameters)
             ])
         } else {
             let weights = parameters.normalizedWeights
@@ -110,8 +127,11 @@ final class FilterEngine: @unchecked Sendable {
         parameters.lut = nil
         parameters.contrast = 0
         cubeLock.lock()
-        defer { cubeLock.unlock() }
-        if cachedParameters == parameters, let cachedCube { return cachedCube }
+        if cachedParameters == parameters, let cachedCube {
+            cubeLock.unlock()
+            return cachedCube
+        }
+        cubeLock.unlock()
         let dimension = 32
         let weights = parameters.normalizedWeights
         let redCurve = parameters.redLevels.transfer
@@ -122,21 +142,23 @@ final class FilterEngine: @unchecked Sendable {
         let reds = (0..<dimension).map { redCurve.map(Float($0) / denominator) }
         let greens = (0..<dimension).map { greenCurve.map(Float($0) / denominator) }
         let blues = (0..<dimension).map { blueCurve.map(Float($0) / denominator) }
-        var values = [Float]()
-        values.reserveCapacity(dimension * dimension * dimension * 4)
-        for blue in 0..<dimension {
-            for green in 0..<dimension {
-                for red in 0..<dimension {
-                    let r = reds[red]
-                    let g = greens[green]
-                    let b = blues[blue]
-                    let luminance = r * weights.x + g * weights.y + b * weights.z
-                    let output = masterCurve.map(luminance)
-                    values.append(contentsOf: [output, output, output, 1])
+        var data = Data(count: dimension * dimension * dimension * MemoryLayout<SIMD4<Float>>.stride)
+        data.withUnsafeMutableBytes { bytes in
+            let values = bytes.bindMemory(to: SIMD4<Float>.self)
+            var index = 0
+            for blue in blues {
+                for green in greens {
+                    for red in reds {
+                        let luminance = red * weights.x + green * weights.y + blue * weights.z
+                        let output = masterCurve.map(luminance)
+                        values[index] = SIMD4(output, output, output, 1)
+                        index += 1
+                    }
                 }
             }
         }
-        let data = values.withUnsafeBufferPointer { Data(buffer: $0) }
+        cubeLock.lock()
+        defer { cubeLock.unlock() }
         cachedParameters = parameters
         cachedCube = data
         return data
@@ -198,10 +220,15 @@ final class FilterEngine: @unchecked Sendable {
         var properties = properties
         // Pixel orientation has already been applied, so the output metadata must say upright.
         properties[kCGImagePropertyOrientation as String] = 1
-        guard let cgImage = context.createCGImage(result, from: result.extent,
-                                                  format: .RGBA8, colorSpace: colorSpace) else {
-            throw CameraError.photoProcessingFailed
+        let cgImage: CGImage?
+        // Grain needs statistics from the entire frame. Avoid repeating that pass for each strip.
+        if result.extent.width > 16_384, result.extent.origin == .zero,
+           parameters.usesColorLUT || parameters.grain.safeStrength == 0 {
+            cgImage = JPEGStripSource(context: context, image: result, colorSpace: colorSpace).makeImage()
+        } else {
+            cgImage = context.createCGImage(result, from: result.extent, format: .RGBA8, colorSpace: colorSpace)
         }
+        guard let cgImage else { throw CameraError.photoProcessingFailed }
         let output = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(output as CFMutableData,
                                                                  UTType.jpeg.identifier as CFString, 1, nil) else {
@@ -211,5 +238,74 @@ final class FilterEngine: @unchecked Sendable {
         CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { throw CameraError.photoProcessingFailed }
         return output as Data
+    }
+}
+
+// ImageIO can request arbitrary byte ranges. Render only the corresponding rows,
+// in bounded strips, keeping Core Image's lower-left origin out of the JPEG.
+private final class JPEGStripSource {
+    let context: CIContext
+    let image: CIImage
+    let colorSpace: CGColorSpace
+    let width: Int
+    let height: Int
+    var stride: Int { width * 4 }
+
+    init(context: CIContext, image: CIImage, colorSpace: CGColorSpace) {
+        self.context = context
+        self.image = image
+        self.colorSpace = colorSpace
+        width = Int(image.extent.width)
+        height = Int(image.extent.height)
+    }
+
+    func makeImage() -> CGImage? {
+        var callbacks = CGDataProviderDirectCallbacks(version: 0, getBytePointer: nil, releaseBytePointer: nil,
+            getBytesAtPosition: { info, output, position, count in
+                guard let info else { return 0 }
+                let source = Unmanaged<JPEGStripSource>.fromOpaque(info).takeUnretainedValue()
+                return source.read(into: output, position: Int(position), count: count)
+            }, releaseInfo: { info in
+                if let info { Unmanaged<JPEGStripSource>.fromOpaque(info).release() }
+            })
+        let retained = Unmanaged.passRetained(self)
+        guard let provider = CGDataProvider(directInfo: retained.toOpaque(), size: off_t(stride * height),
+                                            callbacks: &callbacks) else {
+            retained.release()
+            return nil
+        }
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                       bytesPerRow: stride, space: colorSpace,
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }
+
+    private func read(into output: UnsafeMutableRawPointer, position: Int, count: Int) -> Int {
+        guard position >= 0, position < height * stride else { return 0 }
+        let length = min(count, height * stride - position)
+        var offset = 0
+        while offset < length {
+            let row = (position + offset) / stride
+            let skip = (position + offset) % stride
+            let rows = min(32, max(1, (length - offset + skip) / stride))
+            let bounds = CGRect(x: 0, y: height - row - rows, width: width, height: rows)
+            let bytes = min(length - offset, rows * stride - skip)
+            autoreleasepool {
+                let dst = output.advanced(by: offset)
+                if skip == 0 && bytes == rows * stride {
+                    context.render(image, toBitmap: dst, rowBytes: stride, bounds: bounds,
+                                   format: .RGBA8, colorSpace: colorSpace)
+                } else {
+                    var buffer = Data(count: rows * stride)
+                    buffer.withUnsafeMutableBytes { raw in
+                        context.render(image, toBitmap: raw.baseAddress!, rowBytes: stride, bounds: bounds,
+                                       format: .RGBA8, colorSpace: colorSpace)
+                        dst.copyMemory(from: raw.baseAddress!.advanced(by: skip), byteCount: bytes)
+                    }
+                }
+            }
+            offset += bytes
+        }
+        return length
     }
 }

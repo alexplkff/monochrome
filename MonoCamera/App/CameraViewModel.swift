@@ -2,88 +2,93 @@ import AVFoundation
 import Foundation
 import UIKit
 import CoreImage
+import Observation
 
 @MainActor
-final class CameraViewModel: ObservableObject {
+@Observable
+final class CameraViewModel {
     private static let rawPreferenceKey = "camera.rawEnabled"
     private static let autoMacroPreferenceKey = "camera.autoMacroEnabled"
     private static let captureModeKey = "camera.captureMode"
     private static let slitFrameRateKey = "camera.slitFrameRate"
     private static let rollingShutterDurationKey = "camera.rollingShutterDuration"
 
-    @Published private(set) var presets: [FilterPreset]
-    @Published private(set) var availableLUTs: [CubeLUTReference]
-    @Published private(set) var selectedNumber: Int
-    @Published private var toneDraft: ProfileToneDraft
-    @Published var shootingSettings: ProfileShootingSettings {
+    private(set) var presets: [FilterPreset]
+    private(set) var availableLUTs: [CubeLUTReference]
+    private(set) var selectedNumber: Int
+    private var toneDraft: ProfileToneDraft
+    var shootingSettings: ProfileShootingSettings {
         didSet {
             if shootingSettings.clippingPreviewEnabled != oldValue.clippingPreviewEnabled { publishPreview() }
         }
     }
-    @Published var editorVisible = false {
-        didSet {
-            if editorVisible != oldValue { controller?.setHistogramEnabled(editorVisible) }
-        }
-    }
-    @Published var errorMessage = ""
-    @Published var showsError = false
-    @Published private var photoCaptureInProgress = false
-    @Published private(set) var pendingPhotoCount = 0
-    @Published private(set) var isSaveQueueFull = false
-    @Published private(set) var cameraReady = false
-    @Published private(set) var flashSupported = false
-    @Published private(set) var rawEnabled: Bool
-    @Published private var rawSupported = false
-    @Published private(set) var autoMacroEnabled: Bool
-    @Published private(set) var autoMacroSupported = false
-    @Published private var autoMacroActive = false
-    @Published private var autoExposureBias: Float = 0
-    @Published private var autoExposureRange = CameraController.preferredExposureRange
-    @Published private(set) var availableLenses: [CameraLensOption] = [.wide]
-    @Published private(set) var selectedLens: CameraLensSelection = .wide
-    @Published private(set) var isSwitchingLens = false
+    var editorVisible = false
+
+    var errorMessage = ""
+    var showsError = false
+    private var photoOutputReady = false
+    private var queueState: PhotoProcessingQueue.State
+    var pendingPhotoCount: Int { queueState.savingCount }
+    var isSaveQueueFull: Bool { !queueState.hasCapacity }
+    private(set) var cameraReady = false
+    private(set) var flashSupported = false
+    private(set) var rawEnabled: Bool
+    private var rawSupported = false
+    private(set) var autoMacroEnabled: Bool
+    private(set) var autoMacroSupported = false
+    private var autoMacroActive = false
+    private var autoExposureBias: Float = 0
+    private var autoExposureRange = CameraController.preferredExposureRange
+    private(set) var availableLenses: [CameraLensOption] = [.wide]
+    private(set) var selectedLens: CameraLensSelection = .wide
+    private(set) var isSwitchingLens = false
     let histogram = CameraHistogram()
-    @Published private var uncroppedFocusPoint: CGPoint?
+    private var uncroppedFocusPoint: CGPoint?
     private var focusFrameSize: CGSize?
-    @Published private(set) var focusLocked = false
-    @Published private(set) var captureMode: CameraCaptureMode
-    @Published private(set) var exposureSettings = DoubleExposureSettings()
-    @Published private(set) var hasExposureFirst = false
-    @Published private(set) var exposureFailures: [ExposureRecord] = []
-    @Published private(set) var exposureStoredCount = 0
-    @Published private(set) var isPreparingExposure = true
-    @Published var exposureControlsVisible = false
-    @Published private(set) var drawEnabled: Bool
-    @Published private(set) var isApplyingDraw = false
-    @Published private var drawRound: CameraDrawRound?
-    @Published private var unfinishedDraw: CameraDrawRound? {
+    private(set) var focusLocked = false
+    private(set) var captureMode: CameraCaptureMode
+    private(set) var exposureSettings = DoubleExposureSettings()
+    private(set) var hasExposureFirst = false
+    private(set) var exposureFailures: [ExposureRecord] = []
+    private(set) var exposureStoredCount = 0
+    private(set) var isPreparingExposure = true
+    var exposureControlsVisible = false
+    private(set) var drawEnabled: Bool
+    private(set) var isApplyingDraw = false
+    private var drawRound: CameraDrawRound?
+    private var unfinishedDraw: CameraDrawRound? {
         didSet {
             let data = unfinishedDraw.flatMap { try? JSONEncoder().encode($0) }
             UserDefaults.standard.set(data, forKey: "camera.unfinishedDraw")
         }
     }
-    @Published private var needsDrawExposureRestore = false
-    @Published private var drawExposureLimits: DrawExposureLimits?
-    @Published private var pendingDrawExposureBias: Float?
-    private var drawRequest = 0
-    @Published private(set) var slitPhase: SlitScanPhase = .idle {
-        didSet { updateSaveBackgroundTask(hasPendingPhotos: pendingPhotoCount > 0) }
+    private var needsDrawExposureRestore = false
+    private var drawExposureLimits: DrawExposureLimits?
+    private var pendingDrawExposureBias: Float?
+    @ObservationIgnored private var drawRequest = 0
+    private(set) var slitPhase: SlitScanPhase = .idle {
+        didSet { updateSaveBackgroundTask(hasPendingPhotos: queueState.pendingCount > 0) }
     }
-    @Published private(set) var slitPreview: CGImage?
-    @Published private(set) var slitFrameSize: CGSize?
-    @Published private(set) var slitElapsed: TimeInterval = 0
-    @Published private(set) var rollingShutterProgress: Double = 0
-    @Published private(set) var rollingShutterDuration: TimeInterval
-    @Published private(set) var rollingShutterSpeed: Double
-    @Published private(set) var supportedSlitFrameRates: [SlitScanFrameRate] = [.automatic]
-    @Published private var selectedSlitFrameRate: SlitScanFrameRate
-    @Published private(set) var slitTorchSupported = false
-    @Published private(set) var slitTorchAvailable = false
-    @Published private(set) var slitTorchActive = false
-    @Published private var slitDraft: SlitScanDraft?
-    @Published private var slitSaveState: SlitScanStore.SaveState = .pending
-    @Published private var isRestoringSlitDraft = true
-    private var slitRunID: UUID?
+    let scanDisplay = SlitScanDisplay()
+    var slitPreview: CGImage? {
+        slitPhase == .idle ? slitReviews.first?.preview : scanDisplay.preview
+    }
+    private(set) var slitFrameSize: CGSize?
+    private(set) var rollingShutterDuration: TimeInterval
+    private(set) var rollingShutterSpeed: Double
+    private(set) var supportedSlitFrameRates: [SlitScanFrameRate] = [.automatic]
+    private var selectedSlitFrameRate: SlitScanFrameRate
+    private(set) var slitTorchSupported = false
+    private(set) var slitTorchAvailable = false
+    private(set) var slitTorchActive = false
+    private struct SlitReview {
+        let job: SlitScanJob
+        var state: SlitScanStore.SaveState
+        var preview: CGImage?
+    }
+    private var slitReviews: [SlitReview] = []
+    private var isRestoringSlitDraft = true
+    @ObservationIgnored private var slitRunID: UUID?
     private let slitStore = SlitScanStore()
     private var activeDrawRound: CameraDrawRound? { captureMode.usesSlitCapture ? nil : drawRound }
 
@@ -91,18 +96,18 @@ final class CameraViewModel: ObservableObject {
     var slitFrameRate: SlitScanFrameRate {
         supportedSlitFrameRates.contains(selectedSlitFrameRate) ? selectedSlitFrameRate : .automatic
     }
-    var isCapturing: Bool { photoCaptureInProgress || slitPhase.locksCamera }
+    var isCapturing: Bool { queueState.isCapturing || slitPhase.locksCamera }
     var canChangeCaptureMode: Bool { !isCapturing && !isSwitchingLens && !isPreparingExposure && !isApplyingDraw }
     var slitReviewMessage: String? {
-        guard slitDraft != nil, slitPhase == .idle else { return nil }
-        switch slitSaveState {
+        guard let review = slitReviews.first, slitPhase == .idle else { return nil }
+        switch review.state {
         case .saving: return "Запись была прервана. Проверьте наличие снимка в «Фото» перед повтором."
         case .failed: return "Снимок ожидает повторного сохранения"
         case .pending, .saved: return "Сохранить накопленный снимок?"
         }
     }
     var slitReviewButtonTitle: String {
-        slitSaveState == .pending ? "Сохранить" : "Повторить сохранение"
+        slitReviews.first?.state == .pending ? "Сохранить" : "Повторить сохранение"
     }
 
     private(set) var draft: FilterParameters {
@@ -160,26 +165,28 @@ final class CameraViewModel: ObservableObject {
     private let photoQueue: PhotoProcessingQueue
     private let exposureStore: DoubleExposureStore
     private var exposureFirst: CIImage?
-    private var activeExposureID: UUID?
-    private var previewExposureID: UUID?
-    private var exposureRefreshGeneration = 0
-    private var settingsWriteTask: Task<Void, Never>?
-    private var saveBackgroundTask: UIBackgroundTaskIdentifier = .invalid
-    private var starting = false
-    private var focusRequest = 0
-    private var cameraControlAvailable = false
-    private var photoRotationAngle: CGFloat = 90
-    @Published private var delayedShutterTask: Task<Void, Never>?
+    @ObservationIgnored private var activeExposureID: UUID?
+    @ObservationIgnored private var previewExposureID: UUID?
+    @ObservationIgnored private var exposureRefreshGeneration = 0
+    @ObservationIgnored private var settingsWriteTask: Task<Void, Never>?
+    @ObservationIgnored private var saveBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+    @ObservationIgnored private var run = CameraRun()
+    @ObservationIgnored private var permissionTask: Task<Void, Never>?
+    @ObservationIgnored private var focusRequest = 0
+    @ObservationIgnored private var cameraControlAvailable = false
+    @ObservationIgnored private var photoRotationAngle: CGFloat = 90
+    private var delayedShutterTask: Task<Void, Never>?
 
     var isWaitingForShutter: Bool { delayedShutterTask != nil || slitPhase == .waiting }
 
     var canShutter: Bool {
         if captureMode.usesSlitCapture, slitPhase.acceptsShutter { return cameraReady }
-        return cameraReady && !isCapturing && !isSwitchingLens && !isSaveQueueFull && !isPreparingExposure
-            && !isApplyingDraw && !needsDrawExposureRestore
-            && (!captureMode.usesSlitCapture ||
-                (!editorVisible && !isRestoringSlitDraft && slitDraft == nil && pendingPhotoCount == 0))
-            && (!usesRAW || rawSupported)
+        guard cameraReady, !isSwitchingLens, !isPreparingExposure, !isApplyingDraw, !needsDrawExposureRestore,
+              !slitPhase.locksCamera, queueState.canCapture else { return false }
+        if captureMode.usesSlitCapture {
+            return !editorVisible && !isRestoringSlitDraft && slitReviews.isEmpty && !isCapturing
+        }
+        return photoOutputReady && (!usesRAW || rawSupported)
             && (!usesDoubleExposure || (hasExposureFirst ? exposureFirst != nil : exposureStoredCount < 3))
     }
 
@@ -226,25 +233,28 @@ final class CameraViewModel: ObservableObject {
             guard let engine else { return .failed(.unavailable) }
             return await PhotoLibraryService.process(job, engine: engine, exposureStore: exposureStore)
         }
+        self.queueState = photoQueue.state
+        repository.onSaveFailure = { [weak self] in self?.show(CameraError.profileSaveFailed) }
         self.photoQueue.onStateChange = { [weak self] state in
             guard let self else { return }
-            self.photoCaptureInProgress = state.isCapturing
-            self.pendingPhotoCount = state.pendingCount
-            self.isSaveQueueFull = !state.hasCapacity
+            self.queueState = state
             self.updateSaveBackgroundTask(hasPendingPhotos: state.pendingCount > 0)
         }
         self.photoQueue.onFailure = { [weak self] error in self?.show(error) }
         self.photoQueue.onCompletion = { [weak self] job, outcome in
-            guard let self, job.exposure != nil else { return }
+            guard let self else { return }
+            if let scan = job.scan, case .failed(let error) = outcome {
+                self.addSlitReview(scan, state: error == .slitSaveUnconfirmed ? .saving : .failed)
+                if self.slitPhase == .idle { self.show(error) }
+                return
+            }
+            guard job.exposure != nil else { return }
             if case .failed(let error) = outcome { self.show(error) }
             Task { await self.reloadExposureState() }
         }
         publishPreview()
-        self.controller?.onStateChange = { [weak self] ready in
-            Task { @MainActor in
-                self?.setCameraReady(ready)
-            }
-        }
+        self.controller?.onPhotoReadinessChange = { [weak self] ready in self?.photoOutputReady = ready }
+        self.controller?.observePhotoReadiness()
         self.controller?.onFlashSupportChange = { [weak self] supported in
             self?.flashSupported = supported
         }
@@ -298,14 +308,19 @@ final class CameraViewModel: ObservableObject {
         }
         syncAutoMacroPolicy()
         exposureSettings = state.settings
-        await reloadExposureState()
         // Resume a first-original write interrupted before the second capture.
         for record in state.records where !record.imported && !record.firstSaved && record.secondBytes == 0 {
             guard let reservation = photoQueue.beginCapture() else { break }
-            let job = ExposureJob(id: record.id, originalOnly: true, bufferedBytes: record.firstBytes)
-            photoQueue.finishCapture(reservation, job: PhotoProcessingJob(original: Data(), parameters: .initialAA,
-                                                                          exposure: job))
+            do {
+                let job = try await exposureStore.retry(record.id)
+                photoQueue.finishCapture(reservation, job: PhotoProcessingJob(original: Data(), parameters: .initialAA,
+                                                                              exposure: job))
+            } catch {
+                photoQueue.cancelCapture(reservation)
+                show(error)
+            }
         }
+        await reloadExposureState()
         isPreparingExposure = false
     }
 
@@ -372,6 +387,10 @@ final class CameraViewModel: ObservableObject {
 
     private func commitCaptureMode(_ mode: CameraCaptureMode) {
         let leavingSlitCapture = captureMode.usesSlitCapture && !mode.usesSlitCapture
+        if leavingSlitCapture, let round = drawRound, round.lensSelection != selectedLens {
+            // An unfinished draw remains resumable on its original lens.
+            drawRound = nil
+        }
         captureMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: Self.captureModeKey)
         publishPreview()
@@ -446,24 +465,27 @@ final class CameraViewModel: ObservableObject {
     }
 
     func start() {
-        guard !starting, !cameraReady else { return }
+        guard !cameraReady else { return }
         guard let controller else { show(CameraError.unavailable); return }
-        starting = true
-        Task {
+        guard let request = run.begin() else { return }
+        permissionTask = Task { [weak self] in
             let permission: Bool
             switch AVCaptureDevice.authorizationStatus(for: .video) {
             case .authorized: permission = true
             case .notDetermined: permission = await AVCaptureDevice.requestAccess(for: .video)
             default: permission = false
             }
+            guard let self, !Task.isCancelled, self.run.id == request else { return }
             guard permission else {
-                starting = false
+                self.run.stop()
                 show(CameraError.permissionDenied)
                 return
             }
-            controller.start { [weak self] error in
-                guard let self else { return }
-                self.starting = false
+            controller.start(onStateChange: { [weak self] ready in
+                guard let self, self.run.id == request else { return }
+                self.setCameraReady(ready)
+            }) { [weak self] error in
+                guard let self, self.run.finishStart(request) else { return }
                 if let error { self.show(error) } else {
                     self.setCameraReady(true)
                 }
@@ -474,9 +496,11 @@ final class CameraViewModel: ObservableObject {
     }
 
     func stop() {
+        run.stop()
+        permissionTask?.cancel()
+        permissionTask = nil
         setCameraReady(false)
         controller?.stop()
-        starting = false
         focusRequest += 1
         uncroppedFocusPoint = nil
         focusFrameSize = nil
@@ -681,6 +705,10 @@ final class CameraViewModel: ObservableObject {
         guard repository.delete(number) else { return }
         editorVisible = false
         refresh()
+    }
+
+    func setHistogramVisible(_ visible: Bool) {
+        controller?.setHistogramEnabled(visible)
     }
 
     func toggleEditor() {
@@ -911,11 +939,18 @@ final class CameraViewModel: ObservableObject {
                 }
             }
         }
+        // Multi-stage captures need their terminal result before the next shutter.
+        let release: (@MainActor @Sendable () -> Void)?
+        if !usingExposure && !includeRAW && !usesFlash && drawRound == nil && !shooting.shutterDelayEnabled {
+            release = { [weak self] in self?.photoQueue.releaseShutter(reservation) }
+        } else {
+            release = nil
+        }
         let takePhoto = { [weak self] in
             guard let self else { return }
             self.updatePhotoOrientation()
             controller.capture(priority: shooting.capturePriority, flashEnabled: usesFlash, includeRAW: includeRAW,
-                               rotationAngle: self.photoRotationAngle, completion: finishCapture)
+                               rotationAngle: self.photoRotationAngle, onExposureEnd: release, completion: finishCapture)
         }
         guard shooting.shutterDelayEnabled else {
             takePhoto()
@@ -964,7 +999,10 @@ final class CameraViewModel: ObservableObject {
     }
 
     private func beginSlitScan(with controller: CameraController) {
-        let id = UUID()
+        guard let id = photoQueue.beginCapture() else {
+            slitPhase = .idle
+            return
+        }
         let parameters = captureParameters
         let capture: CameraController.SlitCapture
         if captureMode == .rollingShutter {
@@ -975,18 +1013,14 @@ final class CameraViewModel: ObservableObject {
             capture = .fixed(slitFrameRate)
         }
         slitRunID = id
-        slitElapsed = 0
-        rollingShutterProgress = 0
-        slitPreview = nil
+        scanDisplay.reset()
         slitPhase = .recording
         controller.beginSlitScan(parameters: parameters, capture: capture) { [weak self] progress, elapsed in
             guard let self, self.slitRunID == id, self.slitPhase == .recording else { return }
-            self.rollingShutterProgress = progress
-            self.slitElapsed = elapsed
+            self.scanDisplay.updateProgress(progress, elapsed: elapsed)
         } preview: { [weak self] image, elapsed in
             guard let self, self.slitRunID == id, self.slitPhase == .recording else { return }
-            self.slitPreview = image
-            if self.captureMode == .slitScan { self.slitElapsed = elapsed }
+            self.scanDisplay.updatePreview(image, elapsed: self.captureMode == .slitScan ? elapsed : nil)
         } finish: { [weak self] image, reason, error in
             guard let self, self.slitRunID == id else { return }
             self.slitRunID = nil
@@ -997,97 +1031,92 @@ final class CameraViewModel: ObservableObject {
                                           wasInterrupted: reason == .interrupted)
                 Task { await self.finishSlitScan(draft) }
             } else {
+                self.photoQueue.cancelCapture(id)
                 self.slitPhase = .idle
-                self.slitPreview = nil
+                self.scanDisplay.updatePreview(nil)
                 if let error { self.show(error) }
             }
         }
     }
 
     private func finishSlitScan(_ draft: SlitScanDraft) async {
-        slitDraft = draft
-        slitSaveState = .pending
-        do {
-            try await slitStore.persist(draft)
-        } catch {
-            slitSaveState = .failed
-            await updateSlitPreview(for: draft)
+        defer {
+            scanDisplay.updatePreview(nil)
             slitPhase = .idle
-            show(CameraError.slitDraftSaveFailed)
-            return
         }
-        if draft.wasInterrupted {
-            await updateSlitPreview(for: draft)
-            slitPhase = .idle
-        } else {
-            await saveSlitDraft(draft)
+        let store = slitStore.store(for: draft.id)
+        do {
+            let scan = try await store.stage(draft)
+            if draft.wasInterrupted {
+                addSlitReview(scan, state: .pending)
+                photoQueue.cancelCapture(draft.id)
+            } else {
+                photoQueue.finishCapture(draft.id, job: PhotoProcessingJob(scan: scan))
+            }
+        } catch {
+            addSlitReview(SlitScanJob(draft: draft, store: store), state: .failed)
+            photoQueue.cancelCapture(draft.id)
+            show(CameraError.slitDraftSaveFailed)
         }
     }
 
     private func restoreSlitDraft() async {
         defer { isRestoringSlitDraft = false }
         do {
-            guard let (draft, state) = try await slitStore.load() else { return }
-            await updateSlitPreview(for: draft)
-            slitSaveState = state
-            slitDraft = draft
-        } catch {
-            show(error)
-        }
+            for store in try await slitStore.recoveryStores() {
+                do {
+                    if let (draft, state) = try await store.load() {
+                        addSlitReview(SlitScanJob(draft: draft, store: store), state: state)
+                    }
+                } catch { show(error) }
+            }
+        } catch { show(error) }
     }
 
-    private func updateSlitPreview(for draft: SlitScanDraft) async {
+    private func addSlitReview(_ job: SlitScanJob, state: SlitScanStore.SaveState) {
+        slitReviews.append(SlitReview(job: job, state: state))
         guard let engine = renderer?.engine else { return }
-        slitPreview = await Task.detached(priority: .userInitiated) { draft.preview(using: engine) }.value
+        Task {
+            let preview = await Task.detached(priority: .userInitiated) { job.draft.preview(using: engine) }.value
+            if let index = slitReviews.firstIndex(where: { $0.job.draft.id == job.draft.id }) {
+                slitReviews[index].preview = preview
+            }
+        }
     }
 
     func retrySlitSave() {
-        guard slitPhase == .idle, pendingPhotoCount == 0, let slitDraft else { return }
+        guard !isCapturing, pendingPhotoCount == 0, let review = slitReviews.first,
+              let engine = renderer?.engine else { return }
         slitPhase = .saving
-        Task { await saveSlitDraft(slitDraft) }
-    }
-
-    private func saveSlitDraft(_ draft: SlitScanDraft) async {
-        guard let engine = renderer?.engine else {
-            slitPhase = .idle
-            show(CameraError.unavailable)
-            return
-        }
-        slitPhase = .saving
-        do {
-            // The previous attempt may have failed before reaching the local store.
-            if slitSaveState == .failed { try await slitStore.persist(draft) }
-            try await slitStore.save(draft, using: engine)
-            slitDraft = nil
-            slitPreview = nil
-            slitSaveState = .pending
-        } catch {
-            slitSaveState = (try? await slitStore.load()?.1) ?? .failed
-            if slitSaveState == .pending { slitSaveState = .failed }
-            await updateSlitPreview(for: draft)
-            show(error)
-        }
-        slitPhase = .idle
-    }
-
-    func discardSlitDraft() {
-        guard slitPhase == .idle, slitDraft != nil else { return }
-        slitPhase = .finishing
         Task {
+            let job = review.job
             do {
-                try await slitStore.discard()
-                slitDraft = nil
-                slitPreview = nil
-                slitSaveState = .pending
+                if review.state == .failed { try await job.store.persist(job.draft) }
+                try await job.store.save(job.draft, using: engine)
+                slitReviews.removeFirst()
             } catch {
+                slitReviews[0].state = (try? await job.store.load()?.1) == .saving ? .saving : .failed
                 show(error)
             }
             slitPhase = .idle
         }
     }
 
+    func discardSlitDraft() {
+        guard !isCapturing, let review = slitReviews.first else { return }
+        slitPhase = .finishing
+        Task {
+            do {
+                try await review.job.store.discard()
+                slitReviews.removeFirst()
+            } catch { show(error) }
+            slitPhase = .idle
+        }
+    }
+
     func handleMemoryWarning() {
         photoQueue.handleMemoryWarning()
+        FilmGrainFilter.releaseBuffers()
         renderer?.engine.context.clearCaches()
         if slitPhase == .recording {
             slitPhase = .finishing

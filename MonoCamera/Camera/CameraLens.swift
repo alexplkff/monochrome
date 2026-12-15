@@ -71,10 +71,11 @@ struct AutoMacroState {
         inputMode(at: lens, supportsRAW: supportsRAW) == .automatic
     }
 
-    func inputMode(at lens: CameraLensSelection, supportsRAW: Bool?) -> InputMode {
+    func inputMode(at lens: CameraLensSelection, supportsRAW: Bool?, usingVirtualCamera: Bool = false) -> InputMode {
         guard allowed, !skipsNextPhoto, lens == .wide else { return .physical }
         if enabled && (!requiresRAW || supportsRAW != false) { return .automatic }
-        return requiresRAW ? .physical : .mainOnly
+        // Keep an existing virtual input on 1× to preserve exposure, but never open it just for this.
+        return usingVirtualCamera && !requiresRAW ? .mainOnly : .physical
     }
 
     func hasRequiredFormat(supportsRAW: Bool?) -> Bool {
@@ -99,6 +100,13 @@ struct CameraLensOption: Identifiable, Sendable {
     init(lens: CameraLens, zoomFactor: Double?, deviceZoomFactor: Double = 1) {
         id = CameraLensSelection(lens: lens, deviceZoomFactor: deviceZoomFactor)
         self.zoomFactor = zoomFactor
+    }
+
+    // Consider all formats to rule a sensor out. Only the active photo format can prove a crop.
+    func couldOfferCrop(factors: [Double], among physical: [Self]) -> Bool {
+        Self.available(physical: physical, nativeZoomFactors: [id.lens: factors]).contains {
+            $0.id.lens == id.lens && $0.id.deviceZoomFactor > 1
+        }
     }
 
     static func available(physical: [Self], nativeZoomFactors: [CameraLens: [Double]]) -> [Self] {

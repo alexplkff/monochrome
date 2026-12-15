@@ -7,22 +7,20 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     }
 
     @Environment(\.scenePhase) private var scenePhase
-    @ObservedObject var model: Model
+    let model: Model
     let isLoadingPhoto: Bool
-    @Binding var keyboardConnected: Bool
+    @Binding var inputs: CameraInputConnections
     @Binding var keyboardLayout: MicroKeyboardLayout
-    @Binding var gamepadConnected: Bool
     var onCameraControlAvailabilityChange: ((Bool) -> Void)? = nil
     @State private var showsSettings = false
     @State private var settingsDestination: SettingsDestination?
     @State private var profileToRename: FilterPreset?
     @State private var showsLUTLibrary = false
-    @State private var editingExposureBias: Float?
+    @State private var isEditingExposure = false
 
-    private var usingDrawSettings: Bool { model.drawSummary != nil || model.isApplyingDraw }
     private var showsSlitControls: Bool { model.usesSlitCapture || model.slitReviewMessage != nil || model.slitPhase.locksCamera }
     private var shutterAvailable: Bool {
-        model.canShutter && !isLoadingPhoto && editingExposureBias == nil
+        model.canShutter && !isLoadingPhoto && !isEditingExposure
     }
     private var isMainCameraVisible: Bool {
         !isLoadingPhoto && !showsSettings && settingsDestination == nil && !model.editorVisible && !model.exposureControlsVisible
@@ -31,11 +29,8 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
     private var externalCameraInputAvailable: Bool {
         scenePhase == .active && isMainCameraVisible && model.slitReviewMessage == nil
     }
-    private var lensSelectionAvailable: Bool {
-        !usingDrawSettings && model.cameraReady && !model.isCapturing && !model.isSwitchingLens
-    }
     private var cameraControlAvailable: Bool {
-        scenePhase == .active && isMainCameraVisible && !usingDrawSettings
+        scenePhase == .active && isMainCameraVisible && !model.usingDrawSettings
             && model.cameraReady && !model.isSwitchingLens && !model.slitPhase.locksCamera
             && model.exposureRange.lowerBound < model.exposureRange.upperBound
     }
@@ -50,68 +45,31 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                     .padding(.horizontal, CameraUIStyle.Camera.sideInset)
             }
             if showsSlitControls {
-                slitControls
+                SlitControls(model: model, isEditingExposure: $isEditingExposure)
             } else {
-                captureStatus
-                if usingDrawSettings { drawSettings }
-                exposureControl
+                CaptureStatus(model: model, isLoadingPhoto: isLoadingPhoto, isEditingExposure: isEditingExposure)
+                if model.usingDrawSettings { drawSettings }
+                ExposureControl(model: model, isEditingExposure: $isEditingExposure)
             }
-            HStack(spacing: 0) {
-                HStack(spacing: 0) {
-                    if let profile = ProvisioningProfile.installed {
-                        TimelineView(.periodic(from: .now, by: 1)) { _ in
-                            settingsButton(warning: profile.warning(at: .now))
-                        }
-                    } else {
-                        settingsButton(warning: nil)
-                    }
-                    flashControl
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Button { model.shutter() } label: {
-                    ZStack {
-                        Circle().strokeBorder(CameraUIStyle.Palette.foreground, lineWidth: CameraUIStyle.Camera.shutterRingWidth)
-                        if model.usesSlitCapture && model.slitPhase.acceptsShutter {
-                            RoundedRectangle(cornerRadius: 5)
-                                .fill(CameraUIStyle.Palette.foreground)
-                                .frame(width: 27, height: 27)
-                        } else {
-                            Circle().fill(CameraUIStyle.Palette.foreground)
-                                .frame(width: CameraUIStyle.Camera.buttonSize, height: CameraUIStyle.Camera.buttonSize)
-                        }
-                    }
-                    .frame(width: CameraUIStyle.Camera.shutterRingSize, height: CameraUIStyle.Camera.shutterRingSize)
-                }
-                .disabled(!shutterAvailable)
-                .opacity(shutterAvailable ? 1 : CameraUIStyle.Camera.disabledShutterOpacity)
-                .accessibilityLabel(shutterLabel)
-                .background {
-                    VolumeButtonShutter(isEnabled: shutterAvailable && isMainCameraVisible,
-                                        shutter: model.shutter)
-                }
-                cameraMenu
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .foregroundStyle(CameraUIStyle.Palette.foreground)
-            .padding(.horizontal, CameraUIStyle.Camera.sideInset)
-            .frame(height: CameraUIStyle.Camera.shutterRowHeight)
+            ShutterRow(model: model, inputs: inputs, showsSettings: $showsSettings,
+                       isMainCameraVisible: isMainCameraVisible, blocked: isLoadingPhoto || isEditingExposure)
         }
         .background {
-            CameraKeyboardInput(isEnabled: externalCameraInputAvailable, layout: keyboardLayout,
-                                isConnected: $keyboardConnected, perform: performCameraButton)
+            CameraKeyboardInput(isEnabled: externalCameraInputAvailable, cameraReady: model.cameraReady,
+                                layout: keyboardLayout,
+                                isConnected: $inputs.keyboard, perform: performCameraButton)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
         .background {
-            CameraGamepadInput(isEnabled: externalCameraInputAvailable, isConnected: $gamepadConnected,
+            CameraGamepadInput(isEnabled: externalCameraInputAvailable, isConnected: $inputs.gamepad,
                                perform: performCameraButton)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
         .sheet(isPresented: $showsSettings, onDismiss: presentSettingsDestination) {
             settingsPanel
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                .cameraPanel(.settings)
         }
         .sheet(item: $profileToRename) { preset in
             ProfileNameEditor(name: preset.name ?? "") { name in
@@ -120,35 +78,12 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             .presentationDetents([.medium])
         }
         .sheet(isPresented: $showsLUTLibrary) {
-            LUTLibraryView(model: model)
+            LUTLibraryView(model: model).cameraPanel(.library)
         }
         .onChange(of: cameraControlAvailable, initial: true) { _, available in
             onCameraControlAvailabilityChange?(available)
         }
         .onDisappear { onCameraControlAvailabilityChange?(false) }
-    }
-
-    private func settingsButton(warning: ProvisioningProfile.Warning?) -> some View {
-        Button { showsSettings = true } label: {
-            Image(systemName: "gearshape")
-                .font(CameraUIStyle.Typography.settingsIcon)
-                .frame(width: CameraUIStyle.Camera.quickControlSize, height: CameraUIStyle.Camera.quickControlSize)
-                .overlay(alignment: .topTrailing) {
-                    if let warning {
-                        Image(systemName: "exclamationmark")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(warning == .soon ? Color.yellow : Color.red)
-                            .padding(.top, 5)
-                            .padding(.trailing, 4)
-                            .accessibilityHidden(true)
-                    }
-                }
-                .contentShape(Rectangle())
-        }
-        .accessibilityLabel("Настройки камеры")
-        .accessibilityValue(warning == nil ? Text("") : Text("Проверьте срок действия профиля подписи"))
-        .accessibilityIdentifier("cameraSettings")
-        .disabled(model.slitPhase.locksCamera)
     }
 
     private func performCameraButton(_ button: CameraButton) -> Bool {
@@ -158,7 +93,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             guard shutterAvailable else { return false }
             model.shutter()
         case .exposureUp, .exposureDown:
-            guard model.canAdjustExposure, editingExposureBias == nil else { return false }
+            guard model.canAdjustExposure, !isEditingExposure else { return false }
             let adjustment: Float = button == .exposureUp ? 0.1 : -0.1
             let range = model.exposureRange
             let bias = min(range.upperBound, max(range.lowerBound, model.exposureBias + adjustment))
@@ -166,7 +101,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             model.updateExposure(bias)
         case .zoomIn, .zoomOut:
             let lenses = model.availableLenses
-            guard lensSelectionAvailable, let current = lenses.firstIndex(where: { $0.id == model.selectedLens }) else {
+            guard model.lensSelectionAvailable, let current = lenses.firstIndex(where: { $0.id == model.selectedLens }) else {
                 return false
             }
             let next = current + (button == .zoomIn ? 1 : -1)
@@ -182,129 +117,6 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         return true
     }
 
-    private var shutterLabel: String {
-        guard model.usesSlitCapture else { return "Снять фото" }
-        switch model.slitPhase {
-        case .waiting: return "Отменить задержку"
-        case .recording: return "Остановить и сохранить"
-        default: return model.captureMode == .rollingShutter ? "Начать развёртку" : "Начать щелевую съёмку"
-        }
-    }
-
-    private var slitControls: some View {
-        VStack(spacing: 4) {
-            Group {
-                if model.slitPhase.locksCamera || model.slitReviewMessage != nil {
-                    if let preview = model.slitPreview {
-                        Image(decorative: preview, scale: 1)
-                            .resizable()
-                            .scaledToFit()
-                            .accessibilityLabel("Накапливаемый снимок")
-                    } else {
-                        Color.clear.accessibilityHidden(true)
-                    }
-                } else {
-                    exposureControl
-                }
-            }
-            .frame(height: 76)
-            .frame(maxWidth: .infinity)
-            if let message = model.slitReviewMessage {
-                Text(message).multilineTextAlignment(.center)
-                HStack(spacing: 24) {
-                    Button(model.slitReviewButtonTitle, action: model.retrySlitSave)
-                        .disabled(model.pendingPhotoCount > 0)
-                    Button("Удалить", role: .destructive, action: model.discardSlitDraft)
-                }
-                .font(CameraUIStyle.Typography.body)
-                .buttonStyle(.bordered)
-            } else {
-                HStack {
-                    switch model.slitPhase {
-                    case .idle:
-                        if model.pendingPhotoCount > 0 {
-                            Text("Сохранение…")
-                        } else {
-                            Text(model.captureMode.title)
-                        }
-                    case .waiting: Text("Задержка спуска")
-                    case .recording:
-                        Label(String(format: "%02d:%02d", Int(model.slitElapsed) / 60, Int(model.slitElapsed) % 60),
-                              systemImage: "record.circle")
-                            .monospacedDigit()
-                    case .finishing, .saving: Text("Сохранение…")
-                    }
-                    if model.slitPhase.acceptsShutter && model.slitTorchSupported && !model.slitTorchAvailable {
-                        Text("Фонарь недоступен").foregroundStyle(CameraUIStyle.Palette.warning)
-                    } else if let rawStatus = model.rawStatusMessage {
-                        Text(rawStatus).foregroundStyle(CameraUIStyle.Palette.secondary)
-                    }
-                }
-                .frame(minHeight: CameraUIStyle.Camera.modeRowHeight)
-                if model.captureMode == .rollingShutter {
-                    rollingSpeedSlider
-                }
-            }
-        }
-        .font(CameraUIStyle.Typography.captureMode)
-        .foregroundStyle(CameraUIStyle.Palette.foreground)
-        .padding(.horizontal, CameraUIStyle.Camera.sideInset)
-    }
-
-    private var rollingSpeedSlider: some View {
-        let formatted = model.rollingShutterSpeed.formatted(.number.precision(.fractionLength(0...2))) + "×"
-        let speed = Binding(get: { model.rollingShutterSpeed }, set: model.setRollingShutterSpeed)
-        return HStack(spacing: CameraUIStyle.Camera.modeSpacing) {
-            Text("Скорость щели")
-                .accessibilityHidden(true)
-            Slider(value: speed, in: RollingShutterSpeed.range, step: RollingShutterSpeed.adjustmentStep)
-                .tint(CameraUIStyle.Palette.foreground)
-                .accessibilityLabel("Скорость щели")
-                .accessibilityValue(formatted)
-                .disabled(!model.slitPhase.allowsSpeedAdjustment)
-            Text(formatted)
-                .monospacedDigit()
-                .frame(minWidth: 44, alignment: .trailing)
-                .accessibilityHidden(true)
-        }
-        .frame(minHeight: CameraUIStyle.Camera.quickControlSize)
-    }
-    
-    @ViewBuilder private var captureStatus: some View {
-        let showsFrameNumber = model.exposureEnabled && !usingDrawSettings
-        let hasFailures = !usingDrawSettings && !model.exposureFailures.isEmpty
-        if showsFrameNumber || hasFailures || model.drawEnabled || model.isWaitingForShutter
-            || model.pendingPhotoCount > 0 || isLoadingPhoto || model.isPreparingExposure {
-            HStack(spacing: CameraUIStyle.Camera.modeSpacing) {
-                if showsFrameNumber {
-                    Text(model.hasExposureFirst ? "Кадр 2/2" : "Кадр 1/2")
-                        .foregroundStyle(CameraUIStyle.Palette.frameCounter)
-                }
-                if model.drawEnabled { drawButton }
-                Spacer(minLength: 0)
-                if isLoadingPhoto || model.isPreparingExposure { ProgressView().tint(CameraUIStyle.Palette.foreground) }
-                if hasFailures {
-                    Button("Повторить: \(model.exposureFailures.count)") { model.exposureControlsVisible = true }
-                        .font(CameraUIStyle.Typography.caption)
-                        .foregroundStyle(CameraUIStyle.Palette.warning)
-                }
-                if model.isWaitingForShutter {
-                    Text("Задержка спуска")
-                        .font(CameraUIStyle.Typography.queue)
-                        .foregroundStyle(CameraUIStyle.Palette.secondary)
-                } else if model.pendingPhotoCount > 0 {
-                    Text(model.isSaveQueueFull ? "Очередь заполнена" : "Сохранение: \(model.pendingPhotoCount)")
-                        .font(CameraUIStyle.Typography.queue)
-                        .foregroundStyle(CameraUIStyle.Palette.secondary)
-                }
-            }
-            .font(CameraUIStyle.Typography.captureMode)
-            .foregroundStyle(CameraUIStyle.Palette.foreground)
-            .padding(.horizontal, CameraUIStyle.Camera.sideInset)
-            .frame(minHeight: CameraUIStyle.Camera.modeRowHeight)
-        }
-    }
-
     private var settingsPanel: some View {
         NavigationStack {
             List {
@@ -313,7 +125,7 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                         modeSettings
                     } label: {
                         LabeledContent {
-                            Text(usingDrawSettings ? "Жребий" : model.captureMode.title)
+                            Text(model.usingDrawSettings ? "Жребий" : model.captureMode.title)
                         } label: {
                             Label("Режим съёмки", systemImage: "camera")
                         }
@@ -328,9 +140,9 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                             Label("Профиль", systemImage: "square.stack")
                         }
                     }
-                    .disabled(usingDrawSettings)
+                    .disabled(model.usingDrawSettings)
                     Button("Редактор профиля", systemImage: "slider.horizontal.3") { openFromSettings(.editor) }
-                        .disabled(usingDrawSettings)
+                        .disabled(model.usingDrawSettings)
                 }
                 Section {
                     NavigationLink {
@@ -366,13 +178,13 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             Picker("Режим съёмки", selection: Binding(get: { model.captureMode }, set: model.setCaptureMode)) {
                 ForEach(CameraCaptureMode.allCases) { mode in
                     Text(mode.title).tag(mode)
-                        .disabled(usingDrawSettings && mode != model.captureMode && !mode.usesSlitCapture)
+                        .disabled(model.usingDrawSettings && mode != model.captureMode && !mode.usesSlitCapture)
                 }
             }
             .pickerStyle(.inline)
             .labelsHidden()
             .disabled(!model.canChangeCaptureMode || isLoadingPhoto)
-            if model.exposureEnabled && !usingDrawSettings {
+            if model.exposureEnabled && !model.usingDrawSettings {
                 Section {
                     Button("Настройки наложения", systemImage: "circle.lefthalf.filled") {
                         openFromSettings(.doubleExposure)
@@ -429,16 +241,20 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                 Toggle("RAW", isOn: Binding(get: { model.rawEnabled }, set: model.setRawEnabled))
                     .disabled(model.usesSlitCapture)
                 Toggle("Жребий", isOn: Binding(get: { model.drawEnabled }, set: model.setDrawEnabled))
-                    .disabled(model.usesSlitCapture || model.isApplyingDraw || model.isCapturing || editingExposureBias != nil)
+                    .disabled(model.usesSlitCapture || model.isApplyingDraw || model.isCapturing || isEditingExposure)
                 Toggle("Автомакро", isOn: Binding(get: { model.autoMacroEnabled }, set: model.setAutoMacroEnabled))
                     .disabled((!model.autoMacroSupported && !model.autoMacroEnabled)
                               || model.isCapturing || model.isSwitchingLens)
             }
             .toggleStyle(MonochromeToggleStyle())
             Section {
-                MicroKeyboardSettingsRow(isConnected: $keyboardConnected, layout: $keyboardLayout)
-                CameraConnectionRow(title: "Геймпад", systemImage: "gamecontroller", isConnected: $gamepadConnected,
+                MicroKeyboardSettingsRow(isConnected: $inputs.keyboard, layout: $keyboardLayout)
+                CameraConnectionRow(title: "Геймпад", systemImage: "gamecontroller", isConnected: $inputs.gamepad,
                                     connectedTitle: "Подключён", disconnectedTitle: "Не подключён")
+            } footer: {
+                if inputs.hasExternalInput {
+                    Text("Пока подключена клавиатура или геймпад, спуск кнопками громкости и полным нажатием Camera Control отключён.")
+                }
             }
         }
         .navigationTitle("Настройки съёмки")
@@ -492,25 +308,6 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         settingsDestination = nil
     }
 
-    private var drawButton: some View {
-        let actionTitle = if model.drawSummary != nil {
-            "Перекинуть жребий"
-        } else if model.canResumeDraw {
-            "Продолжить жребий"
-        } else {
-            "Бросить жребий"
-        }
-        let enabled = model.canRollDraw && !isLoadingPhoto && editingExposureBias == nil
-        return Button(action: model.rollDraw) {
-            Label(actionTitle, systemImage: "dice")
-                .font(CameraUIStyle.Typography.captureMode)
-                .frame(minHeight: CameraUIStyle.Camera.quickControlSize)
-                .contentShape(Rectangle())
-        }
-        .foregroundStyle(enabled ? CameraUIStyle.Palette.foreground : CameraUIStyle.Palette.secondary)
-        .disabled(!enabled)
-    }
-
     private var drawSettings: some View {
         Group {
             if model.isApplyingDraw {
@@ -529,24 +326,6 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, CameraUIStyle.Camera.sideInset)
         .padding(.bottom, CameraUIStyle.Camera.exposureBottomInset)
-    }
-
-    private var flashControl: some View {
-        let available = model.usesSlitCapture ? model.slitTorchAvailable : model.flashSupported && !usingDrawSettings
-        let active = model.usesSlitCapture ? model.slitTorchActive : available && model.shootingSettings.flashEnabled
-        let canToggle = model.usesSlitCapture ? model.slitPhase == .idle || model.slitPhase.acceptsShutter : !model.isCapturing
-        let symbol = model.usesSlitCapture ? (active ? "flashlight.on.fill" : "flashlight.off.fill")
-            : (active ? "bolt.fill" : "bolt.slash")
-        return Button { model.toggleFlash() } label: {
-            Image(systemName: symbol)
-                .foregroundStyle(active ? CameraUIStyle.Palette.flash : CameraUIStyle.Palette.foreground)
-                .frame(width: CameraUIStyle.Camera.quickControlSize, height: CameraUIStyle.Camera.quickControlSize)
-                .contentShape(Rectangle())
-        }
-        .disabled(!available || !model.cameraReady || !canToggle || model.isSwitchingLens)
-        .opacity(usingDrawSettings ? CameraUIStyle.Camera.disabledShutterOpacity : 1)
-        .accessibilityLabel(model.usesSlitCapture ? "Фонарь" : "Вспышка")
-        .accessibilityValue(available ? (active ? "Включено" : "Выключено") : "Недоступно")
     }
 
     private var profileSettings: some View {
@@ -614,8 +393,307 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         }) else { return preset.label }
         return "\(preset.label) · \(preset.number)"
     }
+}
 
-    private var exposureControl: some View {
+private struct ShutterRow<Model: CameraScreenModel>: View {
+    let model: Model
+    let inputs: CameraInputConnections
+    @Binding var showsSettings: Bool
+    let isMainCameraVisible: Bool
+    let blocked: Bool
+
+    var body: some View {
+        let shutterAvailable = model.canShutter && !blocked
+        HStack(spacing: 0) {
+            HStack(spacing: 0) {
+                if let profile = ProvisioningProfile.installed {
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        settingsButton(warning: profile.warning(at: .now))
+                    }
+                } else {
+                    settingsButton(warning: nil)
+                }
+                flashControl
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button { model.shutter() } label: {
+                ZStack {
+                    Circle().strokeBorder(CameraUIStyle.Palette.foreground, lineWidth: CameraUIStyle.Camera.shutterRingWidth)
+                    if model.usesSlitCapture && model.slitPhase.acceptsShutter {
+                        RoundedRectangle(cornerRadius: 5)
+                            .fill(CameraUIStyle.Palette.foreground)
+                            .frame(width: 27, height: 27)
+                    } else {
+                        Circle().fill(CameraUIStyle.Palette.foreground)
+                            .frame(width: CameraUIStyle.Camera.buttonSize, height: CameraUIStyle.Camera.buttonSize)
+                    }
+                }
+                .frame(width: CameraUIStyle.Camera.shutterRingSize, height: CameraUIStyle.Camera.shutterRingSize)
+            }
+            .disabled(!shutterAvailable)
+            .opacity(shutterAvailable ? 1 : CameraUIStyle.Camera.disabledShutterOpacity)
+            .accessibilityLabel(shutterLabel)
+            .background {
+                VolumeButtonShutter(isEnabled: shutterAvailable && isMainCameraVisible,
+                                    inputs: inputs, shutter: model.shutter)
+            }
+            cameraMenu
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .foregroundStyle(CameraUIStyle.Palette.foreground)
+        .padding(.horizontal, CameraUIStyle.Camera.sideInset)
+        .frame(height: CameraUIStyle.Camera.shutterRowHeight)
+    }
+
+    private func settingsButton(warning: ProvisioningProfile.Warning?) -> some View {
+        Button { showsSettings = true } label: {
+            Image(systemName: "gearshape")
+                .font(CameraUIStyle.Typography.settingsIcon)
+                .frame(width: CameraUIStyle.Camera.quickControlSize, height: CameraUIStyle.Camera.quickControlSize)
+                .overlay(alignment: .topTrailing) {
+                    if let warning {
+                        Image(systemName: "exclamationmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(warning == .soon ? Color.yellow : Color.red)
+                            .padding(.top, 5)
+                            .padding(.trailing, 4)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Настройки камеры")
+        .accessibilityValue(warning == nil ? Text("") : Text("Проверьте срок действия профиля подписи"))
+        .accessibilityIdentifier("cameraSettings")
+        .disabled(model.slitPhase.locksCamera)
+    }
+
+    private var shutterLabel: String {
+        guard model.usesSlitCapture else { return "Снять фото" }
+        switch model.slitPhase {
+        case .waiting: return "Отменить задержку"
+        case .recording: return "Остановить и сохранить"
+        default: return model.captureMode == .rollingShutter ? "Начать развёртку" : "Начать щелевую съёмку"
+        }
+    }
+
+    private var flashControl: some View {
+        let available = model.usesSlitCapture ? model.slitTorchAvailable : model.flashSupported && !model.usingDrawSettings
+        let active = model.usesSlitCapture ? model.slitTorchActive : available && model.shootingSettings.flashEnabled
+        let canToggle = model.usesSlitCapture ? model.slitPhase == .idle || model.slitPhase.acceptsShutter : !model.isCapturing
+        let symbol = model.usesSlitCapture ? (active ? "flashlight.on.fill" : "flashlight.off.fill")
+            : (active ? "bolt.fill" : "bolt.slash")
+        return Button { model.toggleFlash() } label: {
+            Image(systemName: symbol)
+                .foregroundStyle(active ? CameraUIStyle.Palette.flash : CameraUIStyle.Palette.foreground)
+                .frame(width: CameraUIStyle.Camera.quickControlSize, height: CameraUIStyle.Camera.quickControlSize)
+                .contentShape(Rectangle())
+        }
+        .disabled(!available || !model.cameraReady || !canToggle || model.isSwitchingLens)
+        .opacity(model.usingDrawSettings ? CameraUIStyle.Camera.disabledShutterOpacity : 1)
+        .accessibilityLabel(model.usesSlitCapture ? "Фонарь" : "Вспышка")
+        .accessibilityValue(available ? (active ? "Включено" : "Выключено") : "Недоступно")
+    }
+
+    private var cameraMenu: some View {
+        let selected = model.availableLenses.first { $0.id == model.selectedLens } ?? .wide
+        return Menu {
+            ForEach(model.availableLenses) { option in
+                Button { model.selectLens(option.id) } label: {
+                    if selected.id == option.id {
+                        Label(option.menuLabel, systemImage: "checkmark")
+                    } else {
+                        Text(option.menuLabel)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: CameraUIStyle.Camera.lensLabelSpacing) {
+                Text(selected.buttonLabel)
+                    .lineLimit(1)
+                    .minimumScaleFactor(CameraUIStyle.Camera.lensLabelMinimumScale)
+                Image(systemName: "chevron.down").font(CameraUIStyle.Typography.lensChevron)
+            }
+            .font(CameraUIStyle.Typography.lens)
+            .frame(width: CameraUIStyle.Camera.buttonSize, height: CameraUIStyle.Camera.buttonSize)
+        }
+        .disabled(!model.lensSelectionAvailable)
+        .opacity(model.usingDrawSettings ? CameraUIStyle.Camera.disabledShutterOpacity : 1)
+        .accessibilityLabel("Выбрать камеру")
+        .accessibilityValue(selected.menuLabel)
+    }
+}
+
+private struct CaptureStatus<Model: CameraScreenModel>: View {
+    let model: Model
+    let isLoadingPhoto: Bool
+    let isEditingExposure: Bool
+
+    var body: some View {
+        let showsFrameNumber = model.exposureEnabled && !model.usingDrawSettings
+        let hasFailures = !model.usingDrawSettings && !model.exposureFailures.isEmpty
+        if showsFrameNumber || hasFailures || model.drawEnabled || model.isWaitingForShutter
+            || model.pendingPhotoCount > 0 || isLoadingPhoto || model.isPreparingExposure {
+            HStack(spacing: CameraUIStyle.Camera.modeSpacing) {
+                if showsFrameNumber {
+                    Text(model.hasExposureFirst ? "Кадр 2/2" : "Кадр 1/2")
+                        .foregroundStyle(CameraUIStyle.Palette.frameCounter)
+                }
+                if model.drawEnabled { drawButton }
+                Spacer(minLength: 0)
+                if isLoadingPhoto || model.isPreparingExposure { ProgressView().tint(CameraUIStyle.Palette.foreground) }
+                if hasFailures {
+                    Button("Повторить: \(model.exposureFailures.count)") { model.exposureControlsVisible = true }
+                        .font(CameraUIStyle.Typography.caption)
+                        .foregroundStyle(CameraUIStyle.Palette.warning)
+                }
+                if model.isWaitingForShutter {
+                    Text("Задержка спуска")
+                        .font(CameraUIStyle.Typography.queue)
+                        .foregroundStyle(CameraUIStyle.Palette.secondary)
+                } else if model.pendingPhotoCount > 0 {
+                    Text(model.isSaveQueueFull ? "Очередь заполнена" : "Сохранение: \(model.pendingPhotoCount)")
+                        .font(CameraUIStyle.Typography.queue)
+                        .foregroundStyle(CameraUIStyle.Palette.secondary)
+                }
+            }
+            .font(CameraUIStyle.Typography.captureMode)
+            .foregroundStyle(CameraUIStyle.Palette.foreground)
+            .padding(.horizontal, CameraUIStyle.Camera.sideInset)
+            .frame(minHeight: CameraUIStyle.Camera.modeRowHeight)
+        }
+    }
+
+    private var drawButton: some View {
+        let actionTitle = if model.drawSummary != nil {
+            "Перекинуть жребий"
+        } else if model.canResumeDraw {
+            "Продолжить жребий"
+        } else {
+            "Бросить жребий"
+        }
+        let enabled = model.canRollDraw && !isLoadingPhoto && !isEditingExposure
+        return Button(action: model.rollDraw) {
+            Label(actionTitle, systemImage: "dice")
+                .font(CameraUIStyle.Typography.captureMode)
+                .frame(minHeight: CameraUIStyle.Camera.quickControlSize)
+                .contentShape(Rectangle())
+        }
+        .foregroundStyle(enabled ? CameraUIStyle.Palette.foreground : CameraUIStyle.Palette.secondary)
+        .disabled(!enabled)
+    }
+}
+
+private struct SlitControls<Model: CameraScreenModel>: View {
+    let model: Model
+    @Binding var isEditingExposure: Bool
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Group {
+                if model.slitPhase.locksCamera || model.slitReviewMessage != nil {
+                    ScanThumbnail(model: model)
+                } else {
+                    ExposureControl(model: model, isEditingExposure: $isEditingExposure)
+                }
+            }
+            .frame(height: 76)
+            .frame(maxWidth: .infinity)
+            if let message = model.slitReviewMessage {
+                Text(message).multilineTextAlignment(.center)
+                HStack(spacing: 24) {
+                    Button(model.slitReviewButtonTitle, action: model.retrySlitSave)
+                        .disabled(model.pendingPhotoCount > 0)
+                    Button("Удалить", role: .destructive, action: model.discardSlitDraft)
+                }
+                .font(CameraUIStyle.Typography.body)
+                .buttonStyle(.bordered)
+            } else {
+                HStack {
+                    switch model.slitPhase {
+                    case .idle:
+                        if model.pendingPhotoCount > 0 {
+                            Text(model.isSaveQueueFull ? "Очередь заполнена" : "Сохранение: \(model.pendingPhotoCount)")
+                        } else {
+                            Text(model.captureMode.title)
+                        }
+                    case .waiting: Text("Задержка спуска")
+                    case .recording:
+                        ScanTimer(display: model.scanDisplay)
+                    case .finishing, .saving: Text("Сохранение…")
+                    }
+                    if model.slitPhase.acceptsShutter && model.slitTorchSupported && !model.slitTorchAvailable {
+                        Text("Фонарь недоступен").foregroundStyle(CameraUIStyle.Palette.warning)
+                    } else if let rawStatus = model.rawStatusMessage {
+                        Text(rawStatus).foregroundStyle(CameraUIStyle.Palette.secondary)
+                    }
+                }
+                .frame(minHeight: CameraUIStyle.Camera.modeRowHeight)
+                if model.captureMode == .rollingShutter {
+                    RollingSpeedSlider(model: model)
+                }
+            }
+        }
+        .font(CameraUIStyle.Typography.captureMode)
+        .foregroundStyle(CameraUIStyle.Palette.foreground)
+        .padding(.horizontal, CameraUIStyle.Camera.sideInset)
+    }
+}
+
+private struct ScanThumbnail<Model: CameraScreenModel>: View {
+    let model: Model
+
+    var body: some View {
+        if let preview = model.slitPreview {
+            Image(decorative: preview, scale: 1)
+                .resizable()
+                .scaledToFit()
+                .accessibilityLabel("Накапливаемый снимок")
+        } else {
+            Color.clear.accessibilityHidden(true)
+        }
+    }
+}
+
+private struct ScanTimer: View {
+    let display: SlitScanDisplay
+
+    var body: some View {
+        let seconds = display.elapsedSeconds
+        Label(String(format: "%02d:%02d", seconds / 60, seconds % 60), systemImage: "record.circle")
+            .monospacedDigit()
+    }
+}
+
+private struct RollingSpeedSlider<Model: CameraScreenModel>: View {
+    let model: Model
+
+    var body: some View {
+        let formatted = model.rollingShutterSpeed.formatted(.number.precision(.fractionLength(0...2))) + "×"
+        let speed = Binding(get: { model.rollingShutterSpeed }, set: model.setRollingShutterSpeed)
+        return HStack(spacing: CameraUIStyle.Camera.modeSpacing) {
+            Text("Скорость щели")
+                .accessibilityHidden(true)
+            Slider(value: speed, in: RollingShutterSpeed.range, step: RollingShutterSpeed.adjustmentStep)
+                .tint(CameraUIStyle.Palette.foreground)
+                .accessibilityLabel("Скорость щели")
+                .accessibilityValue(formatted)
+                .disabled(!model.slitPhase.allowsSpeedAdjustment)
+            Text(formatted)
+                .monospacedDigit()
+                .frame(minWidth: 44, alignment: .trailing)
+                .accessibilityHidden(true)
+        }
+        .frame(minHeight: CameraUIStyle.Camera.quickControlSize)
+    }
+}
+
+private struct ExposureControl<Model: CameraScreenModel>: View {
+    let model: Model
+    @Binding var isEditingExposure: Bool
+    @State private var editingExposureBias: Float?
+
+    var body: some View {
         let range = model.exposureRange
         let sliderRange = range.lowerBound < range.upperBound ? range : CameraController.preferredExposureRange
         let value = editingExposureBias ?? model.exposureBias
@@ -645,7 +723,15 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         .padding(.horizontal, CameraUIStyle.Camera.sideInset)
         .padding(.bottom, CameraUIStyle.Camera.exposureBottomInset)
         .onChange(of: model.canAdjustExposure) { _, available in
-            if !available { editingExposureBias = nil }
+            if !available { cancelEditing() }
+        }
+        .onDisappear { cancelEditing() }
+    }
+
+    private func cancelEditing() {
+        if editingExposureBias != nil {
+            editingExposureBias = nil
+            isEditingExposure = false
         }
     }
 
@@ -654,38 +740,11 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
         if editing {
             // Apply the custom shutter speed and ISO together once the gesture ends.
             editingExposureBias = model.exposureBias
+            isEditingExposure = true
         } else if let value = editingExposureBias {
-            editingExposureBias = nil
+            cancelEditing()
             model.updateExposure(value)
         }
-    }
-
-    private var cameraMenu: some View {
-        let selected = model.availableLenses.first { $0.id == model.selectedLens } ?? .wide
-        return Menu {
-            ForEach(model.availableLenses) { option in
-                Button { model.selectLens(option.id) } label: {
-                    if selected.id == option.id {
-                        Label(option.menuLabel, systemImage: "checkmark")
-                    } else {
-                        Text(option.menuLabel)
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: CameraUIStyle.Camera.lensLabelSpacing) {
-                Text(selected.buttonLabel)
-                    .lineLimit(1)
-                    .minimumScaleFactor(CameraUIStyle.Camera.lensLabelMinimumScale)
-                Image(systemName: "chevron.down").font(CameraUIStyle.Typography.lensChevron)
-            }
-            .font(CameraUIStyle.Typography.lens)
-            .frame(width: CameraUIStyle.Camera.buttonSize, height: CameraUIStyle.Camera.buttonSize)
-        }
-        .disabled(!lensSelectionAvailable)
-        .opacity(usingDrawSettings ? CameraUIStyle.Camera.disabledShutterOpacity : 1)
-        .accessibilityLabel("Выбрать камеру")
-        .accessibilityValue(selected.menuLabel)
     }
 }
 
@@ -710,7 +769,9 @@ private struct MicroKeyboardSettingsRow: View {
                 Button(option == layout ? "\(option.title) ✓" : option.title) { layout = option }
             }
         } message: {
-            if !isConnected { Text("Подключите Micro в режиме K в настройках Bluetooth iPhone.") }
+            if !isConnected {
+                Text("Подключите Micro в режиме K в настройках Bluetooth iPhone.")
+            }
         }
     }
 }
@@ -743,10 +804,12 @@ private struct CameraConnectionRow: View {
 struct VolumeButtonShutter: View {
     @Environment(\.scenePhase) private var scenePhase
     let isEnabled: Bool
+    let inputs: CameraInputConnections
     let shutter: () -> Void
 
     var body: some View {
-        if #available(iOS 17.2, *), isEnabled, scenePhase == .active {
+        // Even briefly attaching the capture interaction can silence a newly connected remote.
+        if #available(iOS 17.2, *), isEnabled, scenePhase == .active, inputs.allowsPhoneShutter() {
             CaptureButtonInteraction(shutter: shutter)
                 .accessibilityHidden(true)
         }
@@ -817,8 +880,7 @@ private struct ProfileNameEditor: View {
 #if DEBUG
 #Preview("Панель камеры") {
     CameraControlsView(model: CameraDesignModel(scene: .doubleExposure), isLoadingPhoto: false,
-                       keyboardConnected: .constant(false), keyboardLayout: .constant(.factory),
-                       gamepadConnected: .constant(false))
+                       inputs: .constant(CameraInputConnections()), keyboardLayout: .constant(.factory))
         .background(CameraUIStyle.Palette.background)
         .preferredColorScheme(.dark)
 }

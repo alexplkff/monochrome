@@ -3,6 +3,7 @@ import CoreImage
 import CoreVideo
 import Foundation
 import ImageIO
+import Observation
 
 enum SlitScanConfiguration {
     // Initial values for calibration on iPhone.
@@ -16,6 +17,38 @@ enum SlitScanConfiguration {
     static let previewInterval: TimeInterval = 0.2
     // Leave headroom below JPEG's 16-bit image dimensions for encoder compatibility.
     static let maximumJPEGWidth = 65_500
+}
+
+// The scan line, timer and thumbnail are read by separate views at different rates.
+@available(macOS 14.0, *)
+@MainActor
+@Observable
+final class SlitScanDisplay {
+    private(set) var progress = 0.0
+    private(set) var elapsedSeconds = 0
+    private(set) var preview: CGImage?
+
+    func reset() {
+        progress = 0
+        elapsedSeconds = 0
+        preview = nil
+    }
+
+    func updateProgress(_ value: Double, elapsed: TimeInterval) {
+        progress = value
+        updateTime(elapsed)
+    }
+
+    func updatePreview(_ image: CGImage?, elapsed: TimeInterval? = nil) {
+        preview = image
+        // Rolling previews arrive asynchronously, sometimes behind the progress callback.
+        if let elapsed { updateTime(elapsed) }
+    }
+
+    private func updateTime(_ elapsed: TimeInterval) {
+        let seconds = Int(elapsed)
+        if seconds > elapsedSeconds { elapsedSeconds = seconds }
+    }
 }
 
 enum SlitScanFrameRate: Int, CaseIterable, Identifiable, Sendable {
@@ -65,12 +98,53 @@ enum CameraCaptureMode: String, CaseIterable, Identifiable {
     }
 }
 
+// Core Image requests only the strips needed for the tile it is rendering.
+// The provider owns the read-only mapping even after the draft file is removed.
+private final class SlitPixelProvider: NSObject {
+    let bytes: Data
+    let stride: Int
+
+    init(bytes: Data, stride: Int) {
+        self.bytes = bytes
+        self.stride = stride
+    }
+
+    override func provideImageData(_ data: UnsafeMutableRawPointer, bytesPerRow: Int,
+                                   origin x: Int, _ y: Int, size width: Int, _ height: Int, userInfo: Any?) {
+        bytes.withUnsafeBytes { source in
+            guard let base = source.baseAddress, x >= 0, y >= 0, x + width <= stride / 4,
+                  y + height <= bytes.count / stride else { return }
+            for row in 0..<height {
+                let input = base.advanced(by: (y + row) * stride + x * 4)
+                data.advanced(by: row * bytesPerRow).copyMemory(from: input, byteCount: width * 4)
+            }
+        }
+    }
+}
+
+// Keep the temporary name alive until the store publishes its own link. Only the
+// temporary name belongs to this object, even if the draft outlives the recording.
+final class SlitScanFile: Sendable {
+    let url: URL
+
+    fileprivate init() throws {
+        url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data().write(to: url, options: .withoutOverwriting)
+    }
+
+    deinit { try? FileManager.default.removeItem(at: url) }
+}
+
 struct SlitScanImage: Codable, Sendable {
     let height: Int
     // Contiguous BGRA strips. In Rolling Shutter these are rows of the portrait viewfinder.
     let columns: Data
     let colorProfile: Data?
     let rollingOrientation: RollingShutterOrientation?
+    fileprivate(set) var backingFile: SlitScanFile?
+
+    // A temporary path is never part of a legacy, embedded draft.
+    private enum CodingKeys: CodingKey { case height, columns, colorProfile, rollingOrientation }
 
     init(height: Int, columns: Data, colorProfile: Data? = nil,
          rollingOrientation: RollingShutterOrientation? = nil) {
@@ -83,41 +157,50 @@ struct SlitScanImage: Codable, Sendable {
     var width: Int { columns.count / (height * 4) }
 
     func image(maxDimension: Int? = nil) -> CIImage {
-        let scale = maxDimension.map { min(1, Double($0) / Double(max(width, height))) } ?? 1
-        let rowMajor = rollingOrientation != nil
-        let sourceWidth = rowMajor ? height : width
-        let sourceHeight = rowMajor ? width : height
-        let outputWidth = max(1, Int(Double(sourceWidth) * scale))
-        let outputHeight = max(1, Int(Double(sourceHeight) * scale))
-        let pixels = rowMajor && scale == 1 ? columns : rasterizedPixels(
-            sourceWidth: sourceWidth, sourceHeight: sourceHeight, outputWidth: outputWidth,
-            outputHeight: outputHeight, rowMajor: rowMajor)
         let colorSpace = colorProfile.flatMap { CGColorSpace(iccData: $0 as CFData) }
             ?? CGColorSpace(name: CGColorSpace.sRGB)
-        let bitmap = CIImage(bitmapData: pixels, bytesPerRow: outputWidth * 4,
-                             size: CGSize(width: outputWidth, height: outputHeight), format: .BGRA8,
-                             colorSpace: colorSpace)
-        return rollingOrientation.map { bitmap.oriented($0.imageOrientation) } ?? bitmap
+        if let maxDimension, max(width, height) > maxDimension {
+            return thumbnail(maxDimension: maxDimension, prefix: Data(), colorSpace: colorSpace)
+        }
+        // Each captured strip is already a contiguous bitmap row. Let Core Image transpose
+        // the fixed scan lazily instead of allocating another full-size BGRA raster.
+        let provider = SlitPixelProvider(bytes: columns, stride: height * 4)
+        let bitmap = CIImage(imageProvider: provider, size: height, width, format: .BGRA8,
+                             colorSpace: colorSpace, options: [.providerTileSize: 512])
+        if let rollingOrientation { return bitmap.oriented(rollingOrientation.imageOrientation) }
+        return bitmap.oriented(.leftMirrored)
     }
 
-    private func rasterizedPixels(sourceWidth: Int, sourceHeight: Int, outputWidth: Int, outputHeight: Int,
-                                  rowMajor: Bool) -> Data {
+    fileprivate func thumbnail(maxDimension: Int, prefix: Data, colorSpace: CGColorSpace?) -> CIImage {
+        let count = width + prefix.count / (height * 4)
+        let rowMajor = rollingOrientation != nil
+        let sourceWidth = rowMajor ? height : count
+        let sourceHeight = rowMajor ? count : height
+        let scale = min(1, Double(maxDimension) / Double(max(count, height)))
+        let outputWidth = max(1, Int(Double(sourceWidth) * scale))
+        let outputHeight = max(1, Int(Double(sourceHeight) * scale))
         var pixels = Data(count: outputWidth * outputHeight * 4)
         pixels.withUnsafeMutableBytes { destination in
-            columns.withUnsafeBytes { source in
-                let from = source.bindMemory(to: UInt32.self)
-                let to = destination.bindMemory(to: UInt32.self)
-                for y in 0..<outputHeight {
-                    let inputY = y * sourceHeight / outputHeight
-                    for x in 0..<outputWidth {
-                        let inputX = x * sourceWidth / outputWidth
-                        let index = rowMajor ? inputY * sourceWidth + inputX : inputX * sourceHeight + inputY
-                        to[y * outputWidth + x] = from[index]
+            prefix.withUnsafeBytes { mapped in
+                columns.withUnsafeBytes { source in
+                    let head = mapped.bindMemory(to: UInt32.self)
+                    let tail = source.bindMemory(to: UInt32.self)
+                    let to = destination.bindMemory(to: UInt32.self)
+                    for y in 0..<outputHeight {
+                        let inputY = y * sourceHeight / outputHeight
+                        for x in 0..<outputWidth {
+                            let inputX = x * sourceWidth / outputWidth
+                            let i = rowMajor ? inputY * sourceWidth + inputX : inputX * sourceHeight + inputY
+                            to[y * outputWidth + x] = i < head.count ? head[i] : tail[i - head.count]
+                        }
                     }
                 }
             }
         }
-        return pixels
+        let bitmap = CIImage(bitmapData: pixels, bytesPerRow: outputWidth * 4,
+                             size: CGSize(width: outputWidth, height: outputHeight), format: .BGRA8,
+                             colorSpace: colorSpace)
+        return rollingOrientation.map { bitmap.oriented($0.imageOrientation) } ?? bitmap
     }
 
     static func centerColumn(of buffer: CVPixelBuffer) -> Data? {
@@ -144,6 +227,31 @@ struct SlitScanImage: Codable, Sendable {
     }
 }
 
+// Only immutable strips are flushed. A failed write leaves the previous mapping valid.
+private final class SlitScanSpool {
+    private let file: SlitScanFile
+    private let handle: FileHandle
+    private(set) var pixels = Data()
+
+    init() throws {
+        let file = try SlitScanFile()
+        handle = try FileHandle(forWritingTo: file.url)
+        self.file = file
+    }
+
+    func append(_ bytes: Data) throws {
+        try handle.write(contentsOf: bytes)
+        let mapped = try Data(contentsOf: file.url, options: .alwaysMapped)
+        guard mapped.count == pixels.count + bytes.count else { throw CameraError.slitDraftSaveFailed }
+        pixels = mapped
+    }
+
+    func seal() throws -> SlitScanFile {
+        try handle.close()
+        return file
+    }
+}
+
 struct SlitScanAccumulator {
     enum AppendResult: Equatable {
         case accepted, ignored, limit, interrupted
@@ -157,6 +265,9 @@ struct SlitScanAccumulator {
     var colorProfile: Data?
     private var lastColumn: Data?
     private var columns = Data()
+    private var spool: SlitScanSpool?
+    private var canSpool = true
+    private static let chunkBytes = 4 * 1024 * 1024
     private var columnCount = 0
     private let maximumColumns: Int
 
@@ -171,9 +282,45 @@ struct SlitScanAccumulator {
         self.interruptionThreshold = interruptionThreshold
     }
 
-    var image: SlitScanImage? {
+    func preview(maxDimension: Int) -> CIImage? {
         guard let lastColumn else { return nil }
-        return SlitScanImage(height: lastColumn.count / 4, columns: columns, colorProfile: colorProfile)
+        let tail = SlitScanImage(height: lastColumn.count / 4, columns: columns, colorProfile: colorProfile)
+        guard let spool else { return tail.image(maxDimension: maxDimension) }
+        let space = colorProfile.flatMap { CGColorSpace(iccData: $0 as CFData) } ?? CGColorSpace(name: CGColorSpace.sRGB)
+        return tail.thumbnail(maxDimension: maxDimension, prefix: spool.pixels, colorSpace: space)
+    }
+
+    mutating func finish() -> SlitScanImage? {
+        guard let lastColumn else { return nil }
+        var file: SlitScanFile?
+        if let spool {
+            do {
+                try spool.append(columns)
+                columns = spool.pixels
+                // A close failure still leaves the complete mapping available for a normal write.
+                file = try? spool.seal()
+            } catch {
+                columns = spool.pixels + columns
+            }
+            self.spool = nil
+        }
+        var image = SlitScanImage(height: lastColumn.count / 4, columns: columns, colorProfile: colorProfile)
+        image.backingFile = file
+        return image
+    }
+
+    private mutating func flushCompletedStrips() {
+        guard canSpool, columns.count >= Self.chunkBytes, let lastColumn else { return }
+        do {
+            if spool == nil { spool = try SlitScanSpool() }
+            try spool?.append(columns.dropLast(lastColumn.count))
+            columns = lastColumn
+        } catch {
+            // Continue in memory on low disk space. The UI can still offer a retry.
+            if let spool { columns = spool.pixels + columns }
+            spool = nil
+            canSpool = false
+        }
     }
 
     mutating func append(_ column: Data, at time: TimeInterval) -> AppendResult {
@@ -190,6 +337,7 @@ struct SlitScanAccumulator {
         guard column.count == lastColumn.count, time - lastTime < interruptionThreshold else {
             return .interrupted
         }
+        flushCompletedStrips()
         let elapsed = time - firstTime
         let reachedDeadline = elapsed >= maximumDuration
         let nextColumn = reachedDeadline ? maximumColumns :

@@ -252,6 +252,48 @@ final class DoubleExposureTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(calls, [jpeg])
     }
 
+    func testAbandonedOriginalCanOnlyBeDiscardedAfterFailure() async throws {
+        let directory = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = DoubleExposureStore(directory: directory)
+        let first = try photo(0.3)
+        for _ in 0..<3 {
+            let record = try await store.begin(first: first, imported: false)
+            try await store.cancelActive()
+            try await store.discardFailed(record.id)
+            try await store.markFailed(record.id, originalOnly: true, message: "Denied")
+            _ = try await store.retry(record.id)
+            try await store.discardFailed(record.id)
+            try await store.markFailed(record.id, originalOnly: true, message: "Denied")
+            try await store.discardFailed(record.id)
+        }
+        _ = try await store.begin(first: first, imported: true)
+    }
+
+    func testFailedMetadataWritePreservesRetryAndPhotoReceiptInMemory() async throws {
+        let directory = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = DoubleExposureStore(directory: directory)
+        let record = try await store.begin(first: photo(0.3), imported: true)
+        let job = try await store.finish(second: photo(0.6), parameters: .initialAA, settings: .init())
+        let url = directory.appendingPathComponent("state.json")
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        let result = await ExposureProcessor.process(job, store: store, render: { _, _, _, _, _ in Data() },
+                                                     save: { _ in true })
+        guard case .failed = result else { return XCTFail() }
+        let failed = try await store.record(record.id)
+        XCTAssertEqual(failed.stage, .failed)
+        XCTAssertNotNil(failed.lastError)
+        XCTAssertTrue(failed.secondSaved)
+        try FileManager.default.removeItem(at: url)
+        let retry = try await store.retry(record.id)
+        let jpeg = Data([123])
+        let outcome = await ExposureProcessor.process(retry, store: store, render: { _, _, _, _, _ in jpeg },
+                                                      save: { $0 == jpeg })
+        guard case .saved = outcome else { return XCTFail() }
+    }
+
     func testCancelBeforeOriginalWriteStillPreservesThatWrite() async throws {
         let directory = tempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

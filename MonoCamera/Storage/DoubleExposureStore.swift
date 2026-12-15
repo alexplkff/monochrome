@@ -17,6 +17,10 @@ struct ExposureRecord: Codable, Identifiable, Sendable {
     var firstBytes: Int
     var secondBytes = 0
     var lastError: String?
+
+    var canDiscard: Bool {
+        stage == .failed || (stage == .abandoned && lastError != nil)
+    }
 }
 
 struct ExposureJob: Sendable {
@@ -50,6 +54,10 @@ actor DoubleExposureStore {
         for i in loaded.records.indices where loaded.records[i].stage == .pending {
             loaded.records[i].stage = .failed
             loaded.records[i].lastError = "Сохранение прервано. Повторите запись композиции."
+        }
+        for i in loaded.records.indices where loaded.records[i].stage == .abandoned
+            && loaded.records[i].lastError == nil {
+            loaded.records[i].lastError = "Сохранение прервано. Повторите запись оригинала."
         }
         self.state = loaded
     }
@@ -90,7 +98,12 @@ actor DoubleExposureStore {
         state.records.append(record)
         state.activeID = record.id
         do { try persist() }
-        catch { state.records.removeAll { $0.id == record.id }; state.activeID = nil; throw error }
+        catch {
+            state.records.removeAll { $0.id == record.id }
+            state.activeID = nil
+            try? FileManager.default.removeItem(at: folder)
+            throw error
+        }
         return record
     }
 
@@ -127,7 +140,8 @@ actor DoubleExposureStore {
     }
 
     func markSaved(_ id: UUID, component: Int) throws {
-        try update(id) {
+        // PhotoKit has committed this asset even if the local receipt cannot be written.
+        try update(id, rollbackOnFailure: false) {
             switch component {
             case 0: $0.firstSaved = true
             case 1: $0.secondSaved = true
@@ -135,8 +149,13 @@ actor DoubleExposureStore {
             }
             $0.lastError = nil
         }
-        let record = try record(id)
-        if record.stage == .abandoned && record.firstSaved { try remove(id) }
+        try cleanUpAbandonedOriginal(id)
+    }
+
+    func cleanUpAbandonedOriginal(_ id: UUID) throws {
+        if state.records.contains(where: { $0.id == id && $0.stage == .abandoned && $0.firstSaved }) {
+            try remove(id)
+        }
     }
     func complete(_ id: UUID) throws {
         guard let record = state.records.first(where: { $0.id == id }) else { return }
@@ -144,7 +163,8 @@ actor DoubleExposureStore {
         try remove(id)
     }
     func markFailed(_ id: UUID, originalOnly: Bool, message: String) throws {
-        try update(id) {
+        // Keep the retry action visible even while the metadata volume is full.
+        try update(id, rollbackOnFailure: false) {
             if !originalOnly { $0.stage = .failed }
             $0.lastError = message
         }
@@ -162,7 +182,7 @@ actor DoubleExposureStore {
         }
     }
     func discardFailed(_ id: UUID) throws {
-        guard try record(id).stage == .failed else { return }
+        guard try record(id).canDiscard else { return }
         try remove(id)
     }
 
@@ -173,11 +193,14 @@ actor DoubleExposureStore {
         do { try persist() } catch { state = previous; throw error }
         try? FileManager.default.removeItem(at: directory.appendingPathComponent(id.uuidString))
     }
-    private func update(_ id: UUID, _ body: (inout ExposureRecord) -> Void) throws {
+    private func update(_ id: UUID, rollbackOnFailure: Bool = true, _ body: (inout ExposureRecord) -> Void) throws {
         guard let i = state.records.firstIndex(where: { $0.id == id }) else { throw CameraError.invalidPhoto }
         let previous = state
         body(&state.records[i])
-        do { try persist() } catch { state = previous; throw error }
+        do { try persist() } catch {
+            if rollbackOnFailure { state = previous }
+            throw error
+        }
     }
     private func persist() throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -202,6 +225,10 @@ enum ExposureProcessor {
                         save: @Sendable (Data) async -> Bool) async -> PhotoProcessingOutcome {
         do {
             var record = try await store.record(job.id)
+            if job.originalOnly && record.firstSaved {
+                try await store.cleanUpAbandonedOriginal(job.id)
+                return .saved
+            }
             if !record.firstSaved {
                 let first = try await store.source(job.id)
                 if await save(first) {

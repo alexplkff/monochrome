@@ -15,6 +15,7 @@
 		B00000000000000000000003 /* CameraError.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000003 /* CameraError.swift */; };
 		B00000000000000000000004 /* CameraController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000004 /* CameraController.swift */; };
 		B00000000000000000000040 /* CameraLens.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000040 /* CameraLens.swift */; };
+		B00000000000000000000090 /* CameraRun.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000090 /* CameraRun.swift */; };
 		B00000000000000000000047 /* SlitScan.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000047 /* SlitScan.swift */; };
 		B00000000000000000000049 /* RollingShutter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000049 /* RollingShutter.swift */; };
 		B00000000000000000000050 /* CameraButtonInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000050 /* CameraButtonInput.swift */; };
@@ -96,6 +97,7 @@
 		C00000000000000000000003 /* CameraError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraError.swift; sourceTree = "<group>"; };
 		C00000000000000000000004 /* CameraController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraController.swift; sourceTree = "<group>"; };
 		C00000000000000000000040 /* CameraLens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraLens.swift; sourceTree = "<group>"; };
+		C00000000000000000000090 /* CameraRun.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraRun.swift; sourceTree = "<group>"; };
 		C00000000000000000000047 /* SlitScan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SlitScan.swift; sourceTree = "<group>"; };
 		C00000000000000000000049 /* RollingShutter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RollingShutter.swift; sourceTree = "<group>"; };
 		C00000000000000000000050 /* CameraButtonInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraButtonInput.swift; sourceTree = "<group>"; };
@@ -233,6 +235,7 @@
 				C00000000000000000000003 /* CameraError.swift */,
 				C00000000000000000000004 /* CameraController.swift */,
 				C00000000000000000000040 /* CameraLens.swift */,
+				C00000000000000000000090 /* CameraRun.swift */,
 				C00000000000000000000047 /* SlitScan.swift */,
 				C00000000000000000000049 /* RollingShutter.swift */,
 				C00000000000000000000050 /* CameraButtonInput.swift */,
@@ -432,6 +435,7 @@
 				B00000000000000000000003 /* CameraError.swift in Sources */,
 				B00000000000000000000004 /* CameraController.swift in Sources */,
 				B00000000000000000000040 /* CameraLens.swift in Sources */,
+				B00000000000000000000090 /* CameraRun.swift in Sources */,
 				B00000000000000000000047 /* SlitScan.swift in Sources */,
 				B00000000000000000000049 /* RollingShutter.swift in Sources */,
 				B00000000000000000000050 /* CameraButtonInput.swift in Sources */,

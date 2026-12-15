@@ -202,9 +202,9 @@ final class PresetRepository {
     @discardableResult
     func select(_ number: Int) -> Bool {
         guard state.presets.contains(where: { $0.number == number }) else { return false }
+        let previous = state
         state.selectedNumber = number
-        persist()
-        return true
+        return commit(orRestore: previous)
     }
 
     @discardableResult
@@ -213,10 +213,10 @@ final class PresetRepository {
             !state.presets.contains(where: { $0.number == number })
         }) else { return nil }
         let preset = FilterPreset(number: free, parameters: .initialAA)
+        let previous = state
         state.presets.append(preset)
         state.selectedNumber = free
-        persist()
-        return preset
+        return commit(orRestore: previous) ? preset : nil
     }
 
     @discardableResult
@@ -224,39 +224,49 @@ final class PresetRepository {
         guard old != 0, (1...8).contains(new),
               !state.presets.contains(where: { $0.number == new }),
               let index = state.presets.firstIndex(where: { $0.number == old }) else { return false }
+        let previous = state
         state.presets[index].number = new
         if state.selectedNumber == old { state.selectedNumber = new }
-        persist()
-        return true
+        return commit(orRestore: previous)
     }
 
     @discardableResult
     func setName(_ name: String, for number: Int) -> Bool {
+        let previous = state
         guard let index = state.presets.firstIndex(where: { $0.number == number }),
               state.presets[index].setName(name) else { return false }
-        persist()
-        return true
+        return commit(orRestore: previous)
     }
 
     @discardableResult
     func delete(_ number: Int) -> Bool {
         guard number != 0, state.presets.contains(where: { $0.number == number }) else { return false }
+        let previous = state
         state.presets.removeAll(where: { $0.number == number })
         if state.selectedNumber == number { state.selectedNumber = 0 }
-        persist()
-        return true
+        return commit(orRestore: previous)
     }
 
     @discardableResult
     func save(_ parameters: FilterParameters, for number: Int, shootingSettings: ProfileShootingSettings? = nil,
               alternateTones: [FilterParameters]? = nil) -> Bool {
         guard let index = state.presets.firstIndex(where: { $0.number == number }) else { return false }
-        let previous = state.presets[index]
+        let previous = state
         state.presets[index].parameters = parameters
         if let shootingSettings { state.presets[index].shootingSettings = shootingSettings }
         if let alternateTones { state.presets[index].alternateTones = alternateTones }
+        // The editor and LUT import report their own errors to the caller.
         if persist() { return true }
-        state.presets[index] = previous
+        state = previous
+        return false
+    }
+
+    var onSaveFailure: (() -> Void)?
+
+    private func commit(orRestore previous: PresetState) -> Bool {
+        if persist() { return true }
+        state = previous
+        onSaveFailure?()
         return false
     }
 

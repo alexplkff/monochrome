@@ -3,9 +3,47 @@ import UIKit
 import PhotosUI
 import CoreImage
 
+// Sheets can overlap while moving from settings to the editor or LUT library.
+// Keep the editor's own live view independent of the viewfinder underneath it.
+@MainActor
+@Observable
+private final class ViewfinderCoverage {
+    var expanded: Set<CameraPanel> = []
+}
+
+enum CameraPanel { case settings, profile, exposure, library }
+
+private struct CameraPanelModifier: ViewModifier {
+    let panel: CameraPanel
+    @Environment(ViewfinderCoverage.self) private var coverage: ViewfinderCoverage?
+    @State private var detent: PresentationDetent = .medium
+
+    func body(content: Content) -> some View {
+        Group {
+            if panel == .library {
+                content
+            } else {
+                content.presentationDetents([.medium, .large], selection: $detent)
+                    .presentationDragIndicator(.visible)
+            }
+        }
+        .onChange(of: panel == .library || detent == .large, initial: true) { _, expanded in
+            if expanded { coverage?.expanded.insert(panel) }
+            else { coverage?.expanded.remove(panel) }
+        }
+        .onDisappear { coverage?.expanded.remove(panel) }
+    }
+}
+
+extension View {
+    func cameraPanel(_ panel: CameraPanel) -> some View {
+        modifier(CameraPanelModifier(panel: panel))
+    }
+}
+
 // Экран и его компоненты получают состояние и действия от модели.
 struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>: View {
-    @ObservedObject var model: Model
+    @Bindable var model: Model
     var onCameraControlAvailabilityChange: ((Bool) -> Void)? = nil
     @ViewBuilder let viewfinder: () -> Viewfinder
     @ViewBuilder let liveFrame: () -> LiveFrame
@@ -14,9 +52,9 @@ struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>
     @State private var levelsDisplay: ProfileLevelsDisplay = .histogram
     @State private var exposurePhoto: PhotosPickerItem?
     @State private var isLoadingPhoto = false
+    @State private var coverage = ViewfinderCoverage()
     @State private var controlsHeight: CGFloat = 0
-    @State private var keyboardConnected = false
-    @State private var gamepadConnected = false
+    @State private var inputs = CameraInputConnections()
 
     var body: some View {
         GeometryReader { geometry in
@@ -26,7 +64,9 @@ struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>
                 let idealHeight = geometry.size.width * CameraUIStyle.Camera.viewfinderHeightRatio
                 let height = reservesControlsSpace ? min(idealHeight, max(0, geometry.size.height - controlsHeight))
                     : idealHeight
-                cameraViewfinder.frame(width: geometry.size.width, height: height)
+                cameraViewfinder
+                    .environment(\.cameraPreviewPaused, !coverage.expanded.isEmpty)
+                    .frame(width: geometry.size.width, height: height)
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     controls.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { controlsHeight = $0 }
@@ -35,6 +75,7 @@ struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
+        .cameraGamepadEvents()
         .preferredColorScheme(.dark)
         .alert("MonoCamera", isPresented: Binding(
             get: { model.showsError && !model.editorVisible }, set: { model.showsError = $0 }
@@ -45,17 +86,16 @@ struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>
         }
         .sheet(isPresented: $model.editorVisible, onDismiss: { model.cancel() }) {
             ProfileEditorView(model: model, levelChannel: $levelChannel, levelsDisplay: $levelsDisplay,
-                              liveFrame: liveFrame)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                              inputs: $inputs, liveFrame: liveFrame)
+                .cameraPanel(.profile)
                 .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $model.exposureControlsVisible) {
             DoubleExposureEditorView(model: model, exposurePhoto: $exposurePhoto, isLoadingPhoto: isLoadingPhoto)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                .cameraPanel(.exposure)
                 .preferredColorScheme(.dark)
         }
+        .environment(coverage)
         .task(id: exposurePhoto) {
             guard let item = exposurePhoto else { return }
             isLoadingPhoto = true
@@ -70,8 +110,7 @@ struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>
 
     private var controls: some View {
         CameraControlsView(model: model, isLoadingPhoto: isLoadingPhoto,
-                           keyboardConnected: $keyboardConnected, keyboardLayout: $keyboardLayout,
-                           gamepadConnected: $gamepadConnected,
+                           inputs: $inputs, keyboardLayout: $keyboardLayout,
                            onCameraControlAvailabilityChange: onCameraControlAvailabilityChange)
     }
 
@@ -80,25 +119,9 @@ struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>
             .overlay {
                 let isRolling = model.captureMode == .rollingShutter
                 if model.captureMode == .slitScan || (isRolling && model.slitPhase == .recording) {
-                    GeometryReader { geometry in
-                        let frameSize = model.slitFrameSize ?? CGSize(width: 3, height: 4)
-                        if let rect = FocusPointMapper.imageRect(previewSize: geometry.size, frameSize: frameSize) {
-                            Path { path in
-                                if isRolling {
-                                    let y = rect.minY + rect.height * model.rollingShutterProgress
-                                    path.move(to: CGPoint(x: rect.minX, y: y))
-                                    path.addLine(to: CGPoint(x: rect.maxX, y: y))
-                                } else {
-                                    path.move(to: CGPoint(x: rect.midX, y: rect.minY))
-                                    path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
-                                }
-                            }
-                            .stroke(.white, lineWidth: 1)
-                            .shadow(color: .black, radius: 1)
-                        }
-                    }
-                    .accessibilityHidden(true)
-                    .allowsHitTesting(false)
+                    ScanGuide(model: model, isRolling: isRolling)
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
                 }
             }
             .overlay(alignment: .top) {
@@ -121,6 +144,31 @@ struct CameraScreen<Model: CameraScreenModel, Viewfinder: View, LiveFrame: View>
                     .padding(12)
                 }
             }
+    }
+}
+
+private struct ScanGuide<Model: CameraScreenModel>: View {
+    let model: Model
+    let isRolling: Bool
+
+    var body: some View {
+        GeometryReader { geometry in
+            let frameSize = model.slitFrameSize ?? CGSize(width: 3, height: 4)
+            if let rect = FocusPointMapper.imageRect(previewSize: geometry.size, frameSize: frameSize) {
+                Path { path in
+                    if isRolling {
+                        let y = rect.minY + rect.height * model.scanDisplay.progress
+                        path.move(to: CGPoint(x: rect.minX, y: y))
+                        path.addLine(to: CGPoint(x: rect.maxX, y: y))
+                    } else {
+                        path.move(to: CGPoint(x: rect.midX, y: rect.minY))
+                        path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+                    }
+                }
+                .stroke(.white, lineWidth: 1)
+                .shadow(color: .black, radius: 1)
+            }
+        }
     }
 }
 
@@ -163,10 +211,15 @@ private struct ClippingLegend: View {
 
 // В обычном запуске только эта точка создаёт модель камеры и её оборудование.
 struct CameraView: View {
-    @StateObject private var model = CameraViewModel()
+    // Preserve lazy, once-per-screen camera setup when SwiftUI recreates CameraView.
+    @MainActor private final class CameraOwner: ObservableObject {
+        let model = CameraViewModel()
+    }
+    @StateObject private var owner = CameraOwner()
     @Environment(\.scenePhase) private var scenePhase
     
     var body: some View {
+        let model = owner.model
         CameraScreen(model: model, onCameraControlAvailabilityChange: model.setCameraControlAvailability) {
             if let renderer = model.renderer {
                 GeometryReader { geometry in

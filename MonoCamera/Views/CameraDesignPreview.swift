@@ -17,53 +17,53 @@ enum CameraPreviewScene: String {
 
 // Тестовые данные принадлежат только этому экземпляру. Нажатия не обращаются к камере или хранилищу.
 @MainActor
+@Observable
 final class CameraDesignModel: CameraScreenModel {
-    @Published private(set) var presets = [FilterPreset(number: 0, parameters: .initialAA),
+    private(set) var presets = [FilterPreset(number: 0, parameters: .initialAA),
                                             FilterPreset(number: 1, parameters: .initialAA)]
-    @Published private(set) var selectedNumber = 0
-    @Published private var toneDraft = ProfileToneDraft(active: .initialAA)
+    private(set) var selectedNumber = 0
+    private var toneDraft = ProfileToneDraft(active: .initialAA)
     private(set) var draft: FilterParameters {
         get { toneDraft.active }
         set { toneDraft.active = newValue }
     }
-    @Published private(set) var availableLUTs: [CubeLUTReference] = []
-    @Published var shootingSettings = ProfileShootingSettings.initial
-    @Published var editorVisible = false
-    @Published var errorMessage = ""
-    @Published var showsError = false
-    @Published private var autoExposureBias: Float = 0
-    @Published private(set) var selectedLens: CameraLensSelection = .wide
-    @Published private(set) var captureMode: CameraCaptureMode = .photo
+    private(set) var availableLUTs: [CubeLUTReference] = []
+    var shootingSettings = ProfileShootingSettings.initial
+    var editorVisible = false
+    var errorMessage = ""
+    var showsError = false
+    private var autoExposureBias: Float = 0
+    private(set) var selectedLens: CameraLensSelection = .wide
+    private(set) var captureMode: CameraCaptureMode = .photo
     var exposureEnabled: Bool { captureMode == .doubleExposure }
     let canChangeCaptureMode = true
     let slitPhase: SlitScanPhase = .idle
     let slitPreview: CGImage? = nil
     let slitFrameSize: CGSize? = nil
-    let slitElapsed: TimeInterval = 0
-    let rollingShutterProgress: Double = 0
-    @Published private(set) var rollingShutterDuration = RollingShutterTiming.initial
-    @Published private(set) var rollingShutterSpeed = RollingShutterSpeed.normal
-    @Published private(set) var slitFrameRate: SlitScanFrameRate = .automatic
+    let scanDisplay = SlitScanDisplay()
+    private(set) var rollingShutterDuration = RollingShutterTiming.initial
+    private(set) var rollingShutterSpeed = RollingShutterSpeed.normal
+    private(set) var slitFrameRate: SlitScanFrameRate = .automatic
     let supportedSlitFrameRates = SlitScanFrameRate.allCases
     let slitTorchSupported = true
     let slitTorchAvailable = true
     let slitTorchActive = false
     let slitReviewMessage: String? = nil
     let slitReviewButtonTitle = "Сохранить"
-    @Published private(set) var exposureSettings = DoubleExposureSettings()
-    @Published private(set) var hasExposureFirst = false
-    @Published var exposureControlsVisible = false
-    @Published private(set) var focusPoint: CGPoint?
-    @Published private(set) var focusLocked = false
-    @Published private(set) var drawEnabled = false
-    @Published private(set) var rawEnabled = false
-    @Published private(set) var autoMacroEnabled = false
-    @Published private var skipsNextMacroPhoto = false
+    private(set) var exposureSettings = DoubleExposureSettings()
+    private(set) var hasExposureFirst = false
+    var exposureControlsVisible = false
+    private(set) var focusPoint: CGPoint?
+    private(set) var focusLocked = false
+    private(set) var drawEnabled = false
+    private(set) var rawEnabled = false
+    private(set) var autoMacroEnabled = false
+    private var skipsNextMacroPhoto = false
     let autoMacroSupported = true
     var showsAutoMacro: Bool {
         autoMacroEnabled && !skipsNextMacroPhoto && selectedLens == .wide && drawRound == nil
     }
-    @Published private var drawRound: CameraDrawRound?
+    private var drawRound: CameraDrawRound?
     private var unfinishedDraw: CameraDrawRound?
     private let drawExposureLimits = DrawExposureLimits(minSeconds: 1 / 8000, maxSeconds: 1,
                                                         minISO: 50, maxISO: 1600)
@@ -273,6 +273,7 @@ final class CameraDesignModel: CameraScreenModel {
     func setRollingShutterDuration(_ duration: TimeInterval) { rollingShutterDuration = duration }
     func setRollingShutterSpeed(_ speed: Double) { rollingShutterSpeed = speed }
     func retrySlitSave() {}
+    func setHistogramVisible(_ visible: Bool) {}
     func discardSlitDraft() {}
     func updateExposureSettings(_ update: (inout DoubleExposureSettings) -> Void) { update(&exposureSettings) }
     func importExposureFirst(_ data: Data) async { hasExposureFirst = true }
@@ -293,14 +294,14 @@ final class CameraDesignModel: CameraScreenModel {
 }
 
 struct CameraDesignPreview: View {
-    @StateObject private var model: CameraDesignModel
+    @State private var model: CameraDesignModel
     @State private var levelChannel: LevelChannel = .master
     @State private var levelsDisplay: ProfileLevelsDisplay
     let scene: CameraPreviewScene
 
     init(_ scene: CameraPreviewScene = .camera) {
         self.scene = scene
-        _model = StateObject(wrappedValue: CameraDesignModel(scene: scene))
+        _model = State(initialValue: CameraDesignModel(scene: scene))
         _levelsDisplay = State(initialValue: scene == .profileLive || scene == .profileLUT ? .live : .histogram)
     }
 
@@ -319,7 +320,8 @@ struct CameraDesignPreview: View {
                     CameraSampleFrame()
                 }
             case .profile, .profileLive, .profileLUT:
-                ProfileEditorView(model: model, levelChannel: $levelChannel, levelsDisplay: $levelsDisplay) {
+                ProfileEditorView(model: model, levelChannel: $levelChannel, levelsDisplay: $levelsDisplay,
+                                  inputs: .constant(CameraInputConnections())) {
                     CameraSampleFrame()
                 }
             case .grain:

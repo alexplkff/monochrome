@@ -2,9 +2,10 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
-    @ObservedObject var model: Model
+    @Bindable var model: Model
     @Binding var levelChannel: LevelChannel
     @Binding var levelsDisplay: ProfileLevelsDisplay
+    @Binding var inputs: CameraInputConnections
     @ViewBuilder let liveFrame: () -> LiveFrame
     @State private var showsLUTLibrary = false
 
@@ -14,16 +15,8 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
                 Text("ПРОФИЛЬ \(model.selectedProfileLabel)")
                     .font(CameraUIStyle.Typography.section)
                 Spacer()
-                Button { model.shutter() } label: {
-                    Image(systemName: model.isWaitingForShutter ? "clock" : "camera")
-                }
-                .disabled(!model.canShutter)
-                .accessibilityLabel("Снять фото с текущими настройками")
-                .background {
-                    VolumeButtonShutter(isEnabled: model.canShutter && !model.showsError && !showsLUTLibrary,
-                                        shutter: model.shutter)
-                }
-                .padding(.trailing, CameraUIStyle.Editor.headerButtonSpacing)
+                ProfileShutter(model: model, inputs: inputs, showsLUTLibrary: showsLUTLibrary)
+                    .padding(.trailing, CameraUIStyle.Editor.headerButtonSpacing)
                 Button("Cancel") { model.cancel() }
                 Button("Save") { model.save() }
                     .fontWeight(CameraUIStyle.Typography.saveWeight)
@@ -77,6 +70,7 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
                     lutControls
                     ProfileLevelsView(parameters: model.displayDraft, histogram: model.histogram, levelChannel: $levelChannel,
                                       display: $levelsDisplay, onUpdate: model.updateLevels, liveFrame: liveFrame)
+                        .environment(\.cameraPreviewPaused, showsLUTLibrary)
                     if !model.displayDraft.usesColorLUT {
                         Divider().padding(.vertical, CameraUIStyle.Editor.sectionInset)
                         editorSlider("RED", value: model.draft.redWeight, range: 0...1) { model.updateWeight(0, value: $0) }
@@ -94,8 +88,13 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
         }
         .foregroundStyle(CameraUIStyle.Palette.foreground)
         .background(CameraUIStyle.Palette.panel)
+        .onChange(of: !showsLUTLibrary && levelsDisplay == .histogram && !model.displayDraft.usesColorLUT,
+                  initial: true) { _, visible in
+            model.setHistogramVisible(visible)
+        }
+        .onDisappear { model.setHistogramVisible(false) }
         .sheet(isPresented: $showsLUTLibrary) {
-            LUTLibraryView(model: model, selectsForProfile: true)
+            LUTLibraryView(model: model, selectsForProfile: true).cameraPanel(.library)
         }
         .alert("MonoCamera", isPresented: Binding(
             get: { model.showsError && !showsLUTLibrary }, set: { model.showsError = $0 }
@@ -165,8 +164,26 @@ struct ProfileEditorView<Model: CameraScreenModel, LiveFrame: View>: View {
     }
 }
 
+private struct ProfileShutter<Model: CameraScreenModel>: View {
+    let model: Model
+    let inputs: CameraInputConnections
+    let showsLUTLibrary: Bool
+
+    var body: some View {
+        Button { model.shutter() } label: {
+            Image(systemName: model.isWaitingForShutter ? "clock" : "camera")
+        }
+        .disabled(!model.canShutter)
+        .accessibilityLabel("Снять фото с текущими настройками")
+        .background {
+            VolumeButtonShutter(isEnabled: model.canShutter && !model.showsError && !showsLUTLibrary,
+                                inputs: inputs, shutter: model.shutter)
+        }
+    }
+}
+
 struct LUTLibraryView<Model: CameraScreenModel>: View {
-    @ObservedObject var model: Model
+    let model: Model
     var selectsForProfile = false
     @Environment(\.dismiss) private var dismiss
     @State private var showsImporter = false

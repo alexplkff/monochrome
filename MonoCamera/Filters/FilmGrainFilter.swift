@@ -7,6 +7,10 @@ import Metal
 enum FilmGrainFilter {
     static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
+    static func releaseBuffers() {
+        FilmGrainKernel.releaseBuffers()
+    }
+
     static func prepare(device: MTLDevice) throws {
         _ = try FilmGrainKernel.pipeline(for: device)
     }
@@ -53,6 +57,46 @@ private final class FilmGrainKernel: CIImageProcessorKernel {
         return pipeline
     }
 
+    private struct Scratch: @unchecked Sendable {
+        let texture: MTLTexture
+        let statistics: MTLBuffer
+        let means: MTLBuffer
+    }
+    private static let scratchLock = NSLock()
+    nonisolated(unsafe) private static var spare: Scratch?
+
+    static func releaseBuffers() {
+        scratchLock.lock()
+        spare = nil
+        scratchLock.unlock()
+    }
+
+    private static func takeBuffers(device: MTLDevice, width: Int, height: Int, groupCount: Int) throws -> Scratch {
+        scratchLock.lock()
+        if let available = spare, available.texture.device === device,
+           available.texture.width == width, available.texture.height == height {
+            spare = nil
+            scratchLock.unlock()
+            return available
+        }
+        scratchLock.unlock()
+        // The intermediate only needs luminance; avoid three unused 16-bit channels
+        // (about 147 MB at 24 MP). Original alpha is read again in the final pass.
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r16Float,
+                                                                  width: width, height: height,
+                                                                  mipmapped: false)
+        descriptor.storageMode = .private
+        descriptor.usage = [.shaderRead, .shaderWrite]
+        guard let intermediate = device.makeTexture(descriptor: descriptor),
+              let statistics = device.makeBuffer(length: groupCount * 16 * MemoryLayout<SIMD2<Int32>>.stride,
+                                                        options: .storageModePrivate),
+              let means = device.makeBuffer(length: 16 * MemoryLayout<Float>.stride,
+                                                   options: .storageModePrivate) else {
+            throw CameraError.photoProcessingFailed
+        }
+        return Scratch(texture: intermediate, statistics: statistics, means: means)
+    }
+
     override class var outputFormat: CIFormat { .RGBAh }
     override class var synchronizeInputs: Bool { false }
     override class func formatForInput(at inputIndex: Int32) -> CIFormat { .RGBAh }
@@ -78,19 +122,18 @@ private final class FilmGrainKernel: CIImageProcessorKernel {
         let columns = (source.width + width - 1) / width
         let rows = (source.height + height - 1) / height
         let groupCount = columns * rows
-        // The intermediate only needs luminance; avoid three unused 16-bit channels
-        // (about 147 MB at 24 MP). Original alpha is read again in the final pass.
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r16Float,
-                                                                  width: source.width, height: source.height,
-                                                                  mipmapped: false)
-        descriptor.storageMode = .private
-        descriptor.usage = [.shaderRead, .shaderWrite]
-        guard let intermediate = buffer.device.makeTexture(descriptor: descriptor),
-              let statistics = buffer.device.makeBuffer(length: groupCount * 16 * MemoryLayout<SIMD2<Int32>>.stride,
-                                                        options: .storageModePrivate),
-              let means = buffer.device.makeBuffer(length: 16 * MemoryLayout<Float>.stride,
-                                                   options: .storageModePrivate) else {
-            throw CameraError.photoProcessingFailed
+        let scratch = try takeBuffers(device: buffer.device, width: source.width, height: source.height,
+                                      groupCount: groupCount)
+        let intermediate = scratch.texture
+        let statistics = scratch.statistics
+        let means = scratch.means
+        // Never share writable buffers between in-flight command buffers or retain full photo sizes.
+        if source.width * source.height <= 4_194_304 {
+            buffer.addCompletedHandler { _ in
+                scratchLock.lock()
+                spare = scratch
+                scratchLock.unlock()
+            }
         }
         var uniforms = [
             SIMD4<Float>(Float(output.region.minX - input.region.minX),

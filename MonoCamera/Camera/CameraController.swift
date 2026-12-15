@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import Foundation
 
 private extension CapturePriority {
@@ -110,7 +111,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         var timer: DispatchSourceTimer?
 
         var firstTime: TimeInterval? { fixedScan?.firstTime ?? rollingScan?.firstTime }
-        var image: SlitScanImage? { fixedScan?.image ?? rollingScan?.image }
+        func finishImage() -> SlitScanImage? { fixedScan?.finish() ?? rollingScan?.image }
+        func previewImage() -> CIImage? {
+            fixedScan?.preview(maxDimension: 420) ?? rollingScan?.image?.image(maxDimension: 420)
+        }
 
         init(earliestTime: CMTime, parameters: FilterParameters, capture: SlitCapture,
              progress: @escaping @MainActor @Sendable (Double, TimeInterval) -> Void,
@@ -151,6 +155,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     let session = AVCaptureSession()
     private let photoOutput = AVCapturePhotoOutput()
+    private lazy var readiness = AVCapturePhotoOutputReadinessCoordinator(photoOutput: photoOutput)
+    var onPhotoReadinessChange: (@MainActor (Bool) -> Void)?
+
+    @MainActor func observePhotoReadiness() {
+        readiness.delegate = self
+    }
+
     private let sessionQueue = DispatchQueue(label: "monocamera.session", qos: .userInitiated)
     private let videoQueue = DispatchQueue(label: "monocamera.video", qos: .userInteractive)
     private let slitPreviewQueue = DispatchQueue(label: "monocamera.slit-preview", qos: .userInitiated)
@@ -186,7 +197,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var pendingExposureRelock: DispatchWorkItem?
     private var observers: [NSObjectProtocol] = []
     private var lastPublishedRawSupport: Bool?
-    var onStateChange: ((Bool) -> Void)?
+    private var onStateChange: (@MainActor (Bool) -> Void)?
     var onExposureRange: (@MainActor (ClosedRange<Float>) -> Void)?
     var onCameraControlExposureChange: (@MainActor (Float) -> Void)?
     var onDrawExposureLimits: (@MainActor (DrawExposureLimits?) -> Void)?
@@ -207,8 +218,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: AVCaptureSession.wasInterruptedNotification,
                                             object: session, queue: nil) { [weak self] _ in
-            DispatchQueue.main.async { self?.onStateChange?(false) }
             self?.sessionQueue.async { [weak self] in
+                self?.publishSessionState(false)
                 self?.cancelPendingDraw()
                 self?.endSlitScanOnSessionQueue(.interrupted)
             }
@@ -239,39 +250,47 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
     }
 
-    func start(completion: @escaping (Error?) -> Void) {
+    private func publishSessionState(_ ready: Bool) {
+        guard let handler = onStateChange else { return }
+        DispatchQueue.main.async { handler(ready) }
+    }
+
+    func start(onStateChange: @escaping @MainActor (Bool) -> Void,
+               completion: @escaping @MainActor (Error?) -> Void) {
         sessionQueue.async {
             self.wantsRunning = true
-            if !self.configured {
-                do {
-                    try self.configure()
-                    self.configured = true
-                } catch {
-                    DispatchQueue.main.async { completion(error) }
-                    return
-                }
-            }
-            if !self.session.isRunning {
-                self.configureAppleProRAW()
-                self.session.startRunning()
-            }
+            self.onStateChange = onStateChange
             do {
-                try self.refreshActiveLens()
+                try self.startSession()
+                DispatchQueue.main.async { completion(nil) }
             } catch {
                 DispatchQueue.main.async { completion(error) }
-                return
             }
-            self.updateMacroCamera(prepareMainOnly: true)
-            self.publishCaptureCapabilities()
-            self.publishRawSupport()
-            self.publishDrawExposureLimits()
-            DispatchQueue.main.async { completion(self.session.isRunning ? nil : CameraError.unavailable) }
         }
+    }
+
+    private func startSession() throws {
+        if !configured {
+            try configure()
+            configured = true
+        }
+        if !session.isRunning {
+            configureAppleProRAW()
+            session.startRunning()
+        }
+        try refreshActiveLens()
+        if !updateMacroCamera() {
+            publishCaptureCapabilities()
+            publishRawSupport()
+            publishDrawExposureLimits()
+        }
+        guard session.isRunning, !session.isInterrupted else { throw CameraError.unavailable }
     }
 
     func stop() {
         sessionQueue.async {
             self.wantsRunning = false
+            self.onStateChange = nil
             self.exposureLocked = false
             self.lastFocusPoint = nil
             self.pendingExposureRelock?.cancel()
@@ -434,22 +453,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             self.endSlitScanOnSessionQueue(.interrupted)
             self.restoreSlitScanLocks()
             guard self.configured else { return }
-            if !self.session.isRunning {
-                self.configureAppleProRAW()
-                self.session.startRunning()
-            }
             do {
-                try self.refreshActiveLens()
+                try self.startSession()
+                self.publishSessionState(true)
             } catch {
-                DispatchQueue.main.async { self.onStateChange?(false) }
-                return
+                self.publishSessionState(false)
             }
-            self.updateMacroCamera(prepareMainOnly: true)
-            let ready = self.session.isRunning
-            self.publishCaptureCapabilities()
-            self.publishRawSupport()
-            self.publishDrawExposureLimits()
-            DispatchQueue.main.async { self.onStateChange?(ready) }
         }
     }
 
@@ -464,8 +473,23 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         publishSlitFrameRates()
     }
 
+    private struct FrameRateSource: Equatable {
+        let device: ObjectIdentifier
+        let format: ObjectIdentifier
+        let zoom: CGFloat
+        let primary: ObjectIdentifier?
+        let primaryFormat: ObjectIdentifier?
+    }
+    private var lastFrameRateSource: FrameRateSource?
+
     private func publishSlitFrameRates() {
-        guard slitLocks == nil else { return }
+        guard slitLocks == nil, let device = captureDevice else { return }
+        let primary = isUsingMacroCamera ? (device.activePrimaryConstituent ?? devicesByLens[.wide]) : nil
+        let source = FrameRateSource(device: ObjectIdentifier(device), format: ObjectIdentifier(device.activeFormat),
+                                     zoom: device.videoZoomFactor, primary: primary.map(ObjectIdentifier.init),
+                                     primaryFormat: primary.map { ObjectIdentifier($0.activeFormat) })
+        guard source != lastFrameRateSource else { return }
+        lastFrameRateSource = source
         let rates = SlitScanFrameRate.allCases.filter { $0 == .automatic || slitScanVideoFormat(for: $0) != nil }
         DispatchQueue.main.async { self.onVideoFrameRates?(rates) }
     }
@@ -624,8 +648,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 }
             } catch {
                 self.restoreSlitScanLocks()
-                self.updateMacroCamera(prepareMainOnly: true)
-                self.publishCaptureCapabilities()
+                if !self.updateMacroCamera() { self.publishCaptureCapabilities() }
                 let cameraError = error as? CameraError ?? .configurationFailed
                 DispatchQueue.main.async { finish(nil, .interrupted, cameraError) }
             }
@@ -695,14 +718,15 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         slitRecording = nil
         recording.timer?.cancel()
         let finish = recording.finish
-        let image = recording.image
+        let image = recording.finishImage()
         sessionQueue.async {
             self.torchRequested = false
             self.updateSlitTorch()
             self.restoreSlitScanLocks()
-            self.updateMacroCamera(prepareMainOnly: true)
-            self.publishCaptureCapabilities()
-            self.publishRawSupport()
+            if !self.updateMacroCamera() {
+                self.publishCaptureCapabilities()
+                self.publishRawSupport()
+            }
             DispatchQueue.main.async { finish(image, reason, error) }
         }
     }
@@ -715,7 +739,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         if let preset = locks.photoPreset, let timing = locks.frameTiming {
             guard restoreStillPhotoOutput(on: device, format: timing.format, preset: preset) else {
                 resetCaptureConfiguration()
-                if wantsRunning { start { [weak self] error in self?.onStateChange?(error == nil) } }
+                if wantsRunning {
+                    do {
+                        try startSession()
+                        publishSessionState(true)
+                    } catch {
+                        publishSessionState(false)
+                    }
+                }
                 return
             }
             configureAppleProRAW()
@@ -754,7 +785,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         session.sessionPreset = preset
         guard session.canAddOutput(photoOutput) else { return false }
         session.addOutput(photoOutput)
-        photoOutput.maxPhotoQualityPrioritization = .quality
+        configurePhotoOutput()
         renderer.clear()
         return true
     }
@@ -778,7 +809,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 DispatchQueue.main.async { publish(progress, elapsed) }
             }
             guard seconds - recording.lastPreview >= SlitScanConfiguration.previewInterval,
-                  !slitPreviewPending, let image = recording.image?.image(maxDimension: 420) else { return }
+                  !slitPreviewPending, let image = recording.previewImage() else { return }
             recording.lastPreview = seconds
             slitPreviewPending = true
             let parameters = recording.parameters
@@ -794,6 +825,18 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
     }
 
+    // Called inside the session configuration, before the capture pipeline starts.
+    private func configurePhotoOutput() {
+        photoOutput.maxPhotoQualityPrioritization = .quality
+        enableResponsiveCaptureIfSupported()
+    }
+
+    private func enableResponsiveCaptureIfSupported() {
+        if photoOutput.isResponsiveCaptureSupported && !photoOutput.isResponsiveCaptureEnabled {
+            photoOutput.isResponsiveCaptureEnabled = true
+        }
+    }
+
     private func configureAppleProRAW() {
         let supported = photoOutput.isAppleProRAWSupported
         if photoOutput.isAppleProRAWEnabled != supported {
@@ -804,7 +847,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     func setAutoMacroPolicy(enabled: Bool, allowed: Bool, requiresRAW: Bool) {
         sessionQueue.async {
             guard self.autoMacro.update(enabled: enabled, allowed: allowed, requiresRAW: requiresRAW) else { return }
-            self.updateMacroCamera(prepareMainOnly: true)
+            self.updateMacroCamera()
         }
     }
 
@@ -842,7 +885,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     private var macroInputMode: AutoMacroState.InputMode {
-        autoMacro.inputMode(at: selectedLens, supportsRAW: macroSupportsRAW)
+        autoMacro.inputMode(at: selectedLens, supportsRAW: macroSupportsRAW, usingVirtualCamera: isUsingMacroCamera)
     }
 
     private var captureZoomFactor: Double {
@@ -879,15 +922,17 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         device.setPrimaryConstituentDeviceSwitchingBehavior(behavior, restrictedSwitchingBehaviorConditions: [])
     }
 
-    private func updateMacroCamera(prepareMainOnly: Bool = false, requireKnownPrimary: Bool = false) {
+    // True when the input changed and all dependent capabilities were already published.
+    @discardableResult
+    private func updateMacroCamera(requireKnownPrimary: Bool = false) -> Bool {
         guard wantsRunning, session.isRunning, captures.isEmpty, slitLocks == nil, !usesDrawExposure,
-              let macroCamera, let wide = devicesByLens[.wide] else { return }
+              let macroCamera, let wide = devicesByLens[.wide] else { return false }
         let inputMode = macroInputMode
-        let prepareVirtual = inputMode == .automatic || (inputMode == .mainOnly && prepareMainOnly)
+        guard inputMode == .automatic || isUsingMacroCamera else { return false }
         let bias = captureDevice?.exposureTargetBias ?? 0
         do {
             var changedInput = false
-            if prepareVirtual && !isUsingMacroCamera && !exposureLocked {
+            if !isUsingMacroCamera && !exposureLocked {
                 try changeInput(to: macroCamera.device, zoomFactor: macroCamera.zoomFactor, exposureBias: bias)
                 changedInput = true
             }
@@ -908,18 +953,20 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 }
             }
             if changedInput { publishInputChange() } else { publishMacroActive() }
+            return changedInput
         } catch {
             NSLog("Could not configure Auto Macro: %@", String(describing: error))
             // Keep ordinary capture available if AVFoundation rejects the optional virtual input.
             guard !isUsingMacroCamera else {
                 resetCaptureConfiguration()
-                DispatchQueue.main.async { self.onStateChange?(false) }
-                return
+                self.publishSessionState(false)
+                return false
             }
             self.macroCamera = nil
             macroCameraObservation = nil
             DispatchQueue.main.async { self.onMacroAvailabilityChange?(false) }
             publishInputChange()
+            return true
         }
     }
 
@@ -1033,6 +1080,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     func capture(priority: CapturePriority, flashEnabled: Bool, includeRAW: Bool, rotationAngle: CGFloat,
+                 onExposureEnd: (@MainActor @Sendable () -> Void)?,
                  completion: @escaping (Result<CapturedPhoto, Error>) -> Void) {
         sessionQueue.async {
             if self.isUsingMacroCamera && (includeRAW || self.macroInputMode == .mainOnly) {
@@ -1094,7 +1142,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             }
 
             let identifier = settings.uniqueID
-            let delegate = PhotoDelegate(requiresFlash: flashEnabled, requiresRAW: includeRAW) { [weak self] result in
+            let delegate = PhotoDelegate(requiresFlash: flashEnabled, requiresRAW: includeRAW,
+                                         onExposureEnd: self.photoOutput.isResponsiveCaptureEnabled ? onExposureEnd : nil) { [weak self] result in
                 guard let self else { return }
                 self.sessionQueue.async {
                     self.captures.removeValue(forKey: identifier)
@@ -1130,9 +1179,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             do {
                 try self.changeInput(to: device, zoomFactor: lens.deviceZoomFactor, exposureBias: exposureBias)
                 self.selectedLens = lens
-                self.nativeZoomFactorsByLens[lens.lens] = Self.nativeZoomFactors(for: device)
-                self.updateMacroCamera(prepareMainOnly: true)
-                self.publishInputChange()
+                self.recordNativeZoom(for: lens.lens, device: device)
+                if !self.updateMacroCamera() { self.publishInputChange() }
                 self.publishLenses()
                 DispatchQueue.main.async { completion(nil) }
             } catch {
@@ -1141,7 +1189,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                         try self.refreshActiveLens()
                     } catch {
                         self.resetCaptureConfiguration()
-                        DispatchQueue.main.async { self.onStateChange?(false) }
+                        self.publishSessionState(false)
                     }
                 }
                 if self.configured { self.configureAppleProRAW() }
@@ -1164,16 +1212,20 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
 
         let newInput = try AVCaptureDeviceInput(device: device)
-        _ = try configureCameraControls(for: device, exposureBias: exposureBias,
-                                        point: lastFocusPoint, lock: exposureLocked)
+        try validateCameraLock(for: device, point: lastFocusPoint, lock: exposureLocked)
         guard replaceInput(previousInput, with: newInput) else { throw CameraError.configurationFailed }
         do {
             // The photo preset can choose a different format after attaching the input.
+            if let lens = devicesByLens.first(where: { $0.value === device })?.key {
+                recordNativeZoom(for: lens, device: device)
+                if !Self.supportsZoom(zoomFactor, on: device) { publishLenses() }
+            }
             let range = try configureCameraControls(for: device, exposureBias: exposureBias,
                                                     point: lastFocusPoint, lock: exposureLocked,
                                                     zoomFactor: zoomFactor)
             captureInput = newInput
             captureDevice = device
+            updateMacroObservation()
             pendingExposureRelock?.cancel()
             pendingExposureRelock = nil
             configureAppleProRAW()
@@ -1185,17 +1237,17 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             do {
                 guard replaceInput(newInput, with: previousInput) else { throw CameraError.configurationFailed }
                 try refreshActiveLens()
+                configureAppleProRAW()
                 publishInputChange()
             } catch {
                 resetCaptureConfiguration()
-                DispatchQueue.main.async { self.onStateChange?(false) }
+                self.publishSessionState(false)
             }
             throw error
         }
     }
 
     private func publishInputChange() {
-        configureAppleProRAW()
         applyPortraitPreviewRotation()
         renderer.clear()
         publishCaptureCapabilities()
@@ -1236,17 +1288,25 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         do {
             try configureSession(with: input)
             nativeZoomFactorsByLens = [:]
-            // Inspect the actual .photo format with both outputs installed before offering a second lens's crop.
+            // Cache only factors verified with both outputs attached to the photo session.
             for option in physicalLensOptions where option.id.lens != .wide && option.zoomFactor != nil {
-                guard let otherDevice = devicesByLens[option.id.lens],
-                      otherDevice.formats.contains(where: { !$0.secondaryNativeResolutionZoomFactors.isEmpty }),
-                      let otherInput = try? AVCaptureDeviceInput(device: otherDevice),
+                let lens = option.id.lens
+                guard let otherDevice = devicesByLens[lens] else { continue }
+                let key = nativeZoomKey(otherDevice)
+                if let cached = UserDefaults.standard.array(forKey: key) as? [Double] {
+                    nativeZoomFactorsByLens[lens] = cached
+                    continue
+                }
+                let factors = Set(otherDevice.formats.flatMap { $0.secondaryNativeResolutionZoomFactors.map(Double.init) })
+                guard option.couldOfferCrop(factors: Array(factors), among: physicalLensOptions) else {
+                    UserDefaults.standard.set([Double](), forKey: key)
+                    continue
+                }
+                guard let otherInput = try? AVCaptureDeviceInput(device: otherDevice),
                       replaceInput(input, with: otherInput) else { continue }
-                nativeZoomFactorsByLens[option.id.lens] = Self.nativeZoomFactors(for: otherDevice)
+                recordNativeZoom(for: lens, device: otherDevice)
                 guard replaceInput(otherInput, with: input) else { throw CameraError.configurationFailed }
             }
-            let range = try configureCameraControls(for: device, exposureBias: 0,
-                                                    point: nil, lock: false, zoomFactor: 1)
             captureDevice = device
             captureInput = input
             selectedLens = .wide
@@ -1254,6 +1314,20 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 discovery.devices.first { $0.deviceType == type }
             }
             configureMacroCamera(in: virtualCameras)
+            // Prepare the requested 1× input before the first stream starts. Never warm it up when off.
+            if let macroCamera, macroInputMode == .automatic {
+                recordNativeZoom(for: .wide, device: device)
+                do {
+                    try changeInput(to: macroCamera.device, zoomFactor: macroCamera.zoomFactor, exposureBias: 0)
+                    applyPortraitPreviewRotation()
+                    return
+                } catch {
+                    guard captureDevice === device else { throw error }
+                    // A virtual input can be unavailable prior to startRunning. Retry once running.
+                }
+            }
+            let range = try configureCameraControls(for: device, exposureBias: 0,
+                                                    point: nil, lock: false, zoomFactor: 1)
             applyPortraitPreviewRotation()
             DispatchQueue.main.async { self.onExposureRange?(range) }
         } catch {
@@ -1278,19 +1352,26 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                       factors.indices.contains(wideIndex - 1) else { continue }
                 macroCamera = MacroCamera(device: device, ultraWide: ultraWide,
                                           zoomFactor: factors[wideIndex - 1].doubleValue)
-                macroCameraObservation = device.observe(\.activePrimaryConstituent, options: [.new]) { [weak self] _, _ in
-                    self?.sessionQueue.async { [weak self] in
-                        self?.updateMacroCamera()
-                        self?.publishMacroActive()
-                        self?.publishRawSupport()
-                        self?.publishSlitFrameRates()
-                    }
-                }
                 break
             }
         }
         let supported = macroCamera != nil
         DispatchQueue.main.async { self.onMacroAvailabilityChange?(supported) }
+    }
+
+    private func updateMacroObservation() {
+        macroCameraObservation = nil
+        guard isUsingMacroCamera, let device = captureDevice else { return }
+        macroCameraObservation = device.observe(\.activePrimaryConstituent, options: [.new]) { [weak self] _, _ in
+            self?.sessionQueue.async { [weak self] in
+                guard let self, self.captureDevice === device else { return }
+                if !self.updateMacroCamera() {
+                    self.publishMacroActive()
+                    self.publishRawSupport()
+                    self.publishSlitFrameRates()
+                }
+            }
+        }
     }
 
     private func configureSession(with input: AVCaptureDeviceInput) throws {
@@ -1309,7 +1390,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
         session.addOutput(video)
         session.addOutput(photoOutput)
-        photoOutput.maxPhotoQualityPrioritization = .quality
+        configurePhotoOutput()
     }
 
     private func replaceInput(_ current: AVCaptureDeviceInput, with replacement: AVCaptureDeviceInput) -> Bool {
@@ -1318,6 +1399,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         session.removeInput(current)
         let canReplace = session.canAddInput(replacement)
         session.addInput(canReplace ? replacement : current)
+        enableResponsiveCaptureIfSupported()
         return canReplace
     }
 
@@ -1329,11 +1411,24 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         for input in session.inputs { session.removeInput(input) }
         for output in session.outputs { session.removeOutput(output) }
         session.commitConfiguration()
+        macroCameraObservation = nil
         captureInput = nil
         captureDevice = nil
+        lastFrameRateSource = nil
         configured = false
         renderer.clear()
         publishMacroActive()
+    }
+
+    private func nativeZoomKey(_ device: AVCaptureDevice) -> String {
+        "camera.nativeZoom.photoBGRA.v1.\(ProcessInfo.processInfo.operatingSystemVersionString).\(device.uniqueID)"
+    }
+
+    private func recordNativeZoom(for lens: CameraLens, device: AVCaptureDevice) {
+        let factors = Self.nativeZoomFactors(for: device)
+        guard nativeZoomFactorsByLens[lens] != factors else { return }
+        nativeZoomFactorsByLens[lens] = factors
+        if lens != .wide { UserDefaults.standard.set(factors, forKey: nativeZoomKey(device)) }
     }
 
     private static func nativeZoomFactors(for device: AVCaptureDevice) -> [Double] {
@@ -1377,7 +1472,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             publishLenses()
             return
         }
-        nativeZoomFactorsByLens[selectedLens.lens] = Self.nativeZoomFactors(for: device)
+        recordNativeZoom(for: selectedLens.lens, device: device)
         if !Self.supportsZoom(selectedLens.deviceZoomFactor, on: device) {
             try setZoom(1, on: device)
             selectedLens = CameraLensSelection(lens: selectedLens.lens)
@@ -1400,22 +1495,26 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         return lower <= upper ? lower...upper : 0...0
     }
 
-    private func configureCameraControls(for device: AVCaptureDevice, exposureBias: Float,
-                                         point: CGPoint?, lock: Bool,
-                                         zoomFactor: Double? = nil) throws -> ClosedRange<Float> {
-        let range = exposureRange(for: device)
+    private func validateCameraLock(for device: AVCaptureDevice, point: CGPoint?, lock: Bool) throws {
         guard !lock || (point != nil && device.isFocusPointOfInterestSupported &&
                         device.isExposurePointOfInterestSupported &&
                         device.isFocusModeSupported(.autoFocus) &&
                         device.isExposureModeSupported(.autoExpose)) else {
             throw CameraError.configurationFailed
         }
+    }
+
+    private func configureCameraControls(for device: AVCaptureDevice, exposureBias: Float,
+                                         point: CGPoint?, lock: Bool,
+                                         zoomFactor: Double) throws -> ClosedRange<Float> {
+        let range = exposureRange(for: device)
+        try validateCameraLock(for: device, point: point, lock: lock)
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
         if let macroCamera, device === macroCamera.device {
             applyMacroSwitching(toLockedDevice: device, preparing: true)
         }
-        if let zoomFactor { try applyZoom(zoomFactor, toLockedDevice: device) }
+        try applyZoom(zoomFactor, toLockedDevice: device)
         device.setExposureTargetBias(min(range.upperBound, max(range.lowerBound, exposureBias)),
                                      completionHandler: nil)
         if let point {
@@ -1503,19 +1602,32 @@ extension CameraController: AVCaptureSessionControlsDelegate {
     func sessionControlsDidBecomeInactive(_ session: AVCaptureSession) {}
 }
 
+extension CameraController: AVCapturePhotoOutputReadinessCoordinatorDelegate {
+    func readinessCoordinator(_ coordinator: AVCapturePhotoOutputReadinessCoordinator,
+                              captureReadinessDidChange captureReadiness: AVCapturePhotoOutput.CaptureReadiness) {
+        MainActor.assumeIsolated { onPhotoReadinessChange?(captureReadiness == .ready) }
+    }
+}
+
 private final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     private let requiresFlash: Bool
     private let requiresRAW: Bool
+    private let onExposureEnd: (@MainActor @Sendable () -> Void)?
     private let completion: (Result<CameraController.CapturedPhoto, Error>) -> Void
     private var processedPhoto: Data?
     private var rawDNG: Data?
     private var processingError: Error?
 
-    init(requiresFlash: Bool, requiresRAW: Bool,
+    init(requiresFlash: Bool, requiresRAW: Bool, onExposureEnd: (@MainActor @Sendable () -> Void)?,
          completion: @escaping (Result<CameraController.CapturedPhoto, Error>) -> Void) {
         self.requiresFlash = requiresFlash
         self.requiresRAW = requiresRAW
+        self.onExposureEnd = onExposureEnd
         self.completion = completion
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
+        if let onExposureEnd { DispatchQueue.main.async(execute: onExposureEnd) }
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto,
@@ -1531,8 +1643,7 @@ private final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
                      error: Error?) {
-        // Release the camera only after its terminal callback, including late capture errors.
-        // Rendering and PhotoKit writes run independently after this completion.
+        // Commit the reserved slot only here, including errors reported after the exposure.
         if let error {
             completion(.failure(error))
         } else if requiresFlash && !resolvedSettings.isFlashEnabled {

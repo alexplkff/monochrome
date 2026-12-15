@@ -1,5 +1,19 @@
 import GameController
 
+struct CameraInputConnections {
+    var keyboard = false
+    var gamepad = false
+
+    var hasExternalInput: Bool { keyboard || gamepad }
+
+    // The system may know about a device before SwiftUI receives its connection update.
+    @MainActor
+    func allowsPhoneShutter(keyboardPresent: Bool = GCKeyboard.coalesced != nil,
+                            controllers: [GCController] = GCController.controllers()) -> Bool {
+        !hasExternalInput && !keyboardPresent && !controllers.contains { $0.extendedGamepad != nil }
+    }
+}
+
 @MainActor
 final class CameraGamepad {
     private struct Thumbstick {
