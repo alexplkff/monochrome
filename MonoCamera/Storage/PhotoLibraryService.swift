@@ -71,6 +71,18 @@ enum PhotoLibraryService {
         return status == .authorized || status == .limited
     }
 
+    static func saveJPEG(at url: URL) async -> Bool {
+        await withCheckedContinuation { continuation in
+            PHPhotoLibrary.shared().performChanges {
+                let options = PHAssetResourceCreationOptions()
+                options.shouldMoveFile = true
+                PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: url, options: options)
+            } completionHandler: { success, _ in
+                continuation.resume(returning: success)
+            }
+        }
+    }
+
     static func save(_ data: Data, type: UTType) async -> Bool {
         await withCheckedContinuation { continuation in
             PHPhotoLibrary.shared().performChanges {

@@ -31,11 +31,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     enum SlitCapture: Sendable {
-        case fixed(SlitScanFrameRate)
+        case fixed(SlitScanFrameRate, speed: SlitScanSpeed)
         case rolling(duration: TimeInterval, orientation: RollingShutterOrientation, speed: Double)
 
         var frameRate: SlitScanFrameRate {
-            if case .fixed(let rate) = self { return rate }
+            if case .fixed(let rate, _) = self { return rate }
             return .automatic
         }
     }
@@ -123,8 +123,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             self.earliestTime = earliestTime
             self.parameters = parameters
             switch capture {
-            case .fixed(let rate):
-                fixedScan = SlitScanAccumulator(pixelsPerSecond: rate.pixelsPerSecond)
+            case .fixed(let rate, let speed):
+                fixedScan = SlitScanAccumulator(pixelsPerSecond: rate.pixelsPerSecond, speed: speed)
             case let .rolling(duration, orientation, speed):
                 rollingScan = RollingShutterAccumulator(duration: duration, orientation: orientation, speed: speed)
             }
@@ -690,6 +690,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         if device.isExposureModeSupported(.locked) { device.exposureMode = .locked }
     }
 
+    func setSlitScanSpeed(_ speed: SlitScanSpeed) {
+        // Serialize with the start request, even if the format is still switching.
+        sessionQueue.async {
+            self.videoQueue.async { self.slitRecording?.fixedScan?.setSpeed(speed) }
+        }
+    }
+
     func setRollingShutterSpeed(_ speed: Double) {
         sessionQueue.async {
             let time = self.session.synchronizationClock.map { CMClockGetTime($0).seconds } ?? .nan
@@ -719,6 +726,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         recording.timer?.cancel()
         let finish = recording.finish
         let image = recording.finishImage()
+        let writeFailed = recording.fixedScan?.storageFailed == true
         sessionQueue.async {
             self.torchRequested = false
             self.updateSlitTorch()
@@ -727,7 +735,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 self.publishCaptureCapabilities()
                 self.publishRawSupport()
             }
-            DispatchQueue.main.async { finish(image, reason, error) }
+            DispatchQueue.main.async {
+                finish(image, writeFailed ? .interrupted : reason, writeFailed ? .slitWriteInterrupted : error)
+            }
         }
     }
 

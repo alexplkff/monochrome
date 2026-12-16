@@ -43,6 +43,7 @@ final class CameraDesignModel: CameraScreenModel {
     let scanDisplay = SlitScanDisplay()
     private(set) var rollingShutterDuration = RollingShutterTiming.initial
     private(set) var rollingShutterSpeed = RollingShutterSpeed.normal
+    private(set) var slitScanSpeed = SlitScanSpeed.normal
     private(set) var slitFrameRate: SlitScanFrameRate = .automatic
     let supportedSlitFrameRates = SlitScanFrameRate.allCases
     let slitTorchSupported = true
@@ -269,6 +270,7 @@ final class CameraDesignModel: CameraScreenModel {
         }
     }
     func setCaptureMode(_ mode: CameraCaptureMode) { captureMode = mode }
+    func setSlitScanSpeed(_ speed: SlitScanSpeed) { slitScanSpeed = speed }
     func setSlitFrameRate(_ rate: SlitScanFrameRate) { slitFrameRate = rate }
     func setRollingShutterDuration(_ duration: TimeInterval) { rollingShutterDuration = duration }
     func setRollingShutterSpeed(_ speed: Double) { rollingShutterSpeed = speed }

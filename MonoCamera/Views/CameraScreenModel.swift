@@ -47,6 +47,7 @@ protocol CameraScreenModel: AnyObject, Observable {
     var scanDisplay: SlitScanDisplay { get }
     var rollingShutterDuration: TimeInterval { get }
     var rollingShutterSpeed: Double { get }
+    var slitScanSpeed: SlitScanSpeed { get }
     var slitFrameRate: SlitScanFrameRate { get }
     var supportedSlitFrameRates: [SlitScanFrameRate] { get }
     var slitTorchSupported: Bool { get }
@@ -101,6 +102,7 @@ protocol CameraScreenModel: AnyObject, Observable {
     func setDrawEnabled(_ enabled: Bool)
     func rollDraw()
     func setCaptureMode(_ mode: CameraCaptureMode)
+    func setSlitScanSpeed(_ speed: SlitScanSpeed)
     func setSlitFrameRate(_ rate: SlitScanFrameRate)
     func setRollingShutterDuration(_ duration: TimeInterval)
     func setRollingShutterSpeed(_ speed: Double)

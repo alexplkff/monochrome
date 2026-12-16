@@ -646,6 +646,241 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testShort120FPSPassUsesAllColumnsWithTenMinuteLimit() throws {
+        var scan = SlitScanAccumulator(pixelsPerSecond: 120, maximumDuration: 600)
+        for frame in 0..<120 {
+            let pixel = Data([UInt8(frame), 0, 0, 255])
+            XCTAssertEqual(scan.append(pixel, at: 100 + Double(frame) / 120), .accepted)
+        }
+        let image = try XCTUnwrap(scan.finish())
+        XCTAssertEqual(image.width, 120)
+        XCTAssertEqual(rollingValues(in: image), Array(0..<120).map(UInt8.init))
+    }
+
+    func testSlitSpeedControlsObjectWidthInActualJPEG() throws {
+        let engine = try grainEngine()
+        let white = Data(repeating: 255, count: 16 * 4)
+        var black = Data(repeating: 0, count: 16 * 4)
+        for i in 0..<16 { black[i * 4 + 3] = 255 }
+        for fps in [30, 120] {
+            for speed in SlitScanSpeed.allCases {
+                var scan = SlitScanAccumulator(pixelsPerSecond: fps, speed: speed, maximumDuration: 600)
+                for frame in 0..<(3 * fps) {
+                    let strip = (fps..<(2 * fps)).contains(frame) ? white : black
+                    XCTAssertEqual(scan.append(strip, at: Double(frame) / Double(fps)), .accepted)
+                }
+                let image = try XCTUnwrap(scan.finish())
+                let expected = Int(Double(fps) * speed.rawValue)
+                XCTAssertEqual(image.storedCount, 3 * fps)
+                XCTAssertEqual(image.width, 3 * expected)
+                let jpeg = try engine.jpeg(from: image.image(), parameters: .initialAA, grainSeed: 1)
+                let decoded = try XCTUnwrap(CIImage(data: jpeg))
+                XCTAssertEqual(decoded.extent.size, CGSize(width: 3 * expected, height: 16))
+                let bytes = pixels(decoded, engine: engine)
+                let bright = (0..<image.width).filter { bytes[$0 * 4] > 128 }
+                XCTAssertEqual(bright.count, expected)
+                XCTAssertEqual(bright.first, expected)
+            }
+        }
+    }
+
+    func testSlitSpeedChangesPreserveExistingStripsAndSurviveRelaunch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var scan = SlitScanAccumulator(pixelsPerSecond: 4, maximumDuration: 600)
+        for i in 0..<6 {
+            if i == 2 { scan.setSpeed(.double) }
+            if i == 4 { scan.setSpeed(.half) }
+            let value = UInt8((i + 1) * 32)
+            XCTAssertEqual(scan.append(Data([value, value, value, 255]), at: Double(i) / 4), .accepted)
+        }
+        let preview = try XCTUnwrap(scan.preview(maxDimension: 420))
+        let draft = SlitScanDraft(id: UUID(), image: try XCTUnwrap(scan.finish()), parameters: .initialAA,
+                                  grainSeed: 3, wasInterrupted: true)
+        try await SlitScanStore(directory: directory).persist(draft)
+        let loaded = try await SlitScanStore(directory: directory).load()
+        let image = try XCTUnwrap(loaded?.0.image)
+        let engine = try grainEngine()
+        XCTAssertEqual(image.width, 7)
+        let bytes = pixels(image.image(), engine: engine)
+        XCTAssertEqual(pixels(preview, engine: engine), bytes)
+        XCTAssertEqual(stride(from: 0, to: bytes.count, by: 4).map { bytes[$0] }, [32, 64, 96, 96, 128, 128, 160])
+    }
+
+    func testFastSlitScanScalesWholeImageOnlyWhenWidthOverflows() throws {
+        var scan = SlitScanAccumulator(pixelsPerSecond: 120, speed: .eight, maximumDuration: 600)
+        for i in 0..<(120 * 600) {
+            let level: UInt8 = i == 0 ? 40 : (i == 71999 ? 220 : 100)
+            XCTAssertEqual(scan.append(Data([level, level, level, 255]), at: Double(i) / 120), .accepted)
+            if i == 8186 { XCTAssertEqual(scan.preview(maxDimension: 65500)?.extent.width, 65496) }
+            if i == 8187 { XCTAssertEqual(scan.preview(maxDimension: 65500)?.extent.width, 65500) }
+        }
+        XCTAssertEqual(scan.append(Data([0, 0, 0, 255]), at: 600), .limit)
+        let image = try XCTUnwrap(scan.finish())
+        XCTAssertEqual(image.width, 65500)
+        XCTAssertEqual(image.storedCount, 72000)
+        let engine = try grainEngine()
+        let jpeg = try engine.jpeg(from: image.image(), parameters: .initialAA, grainSeed: 1)
+        let decoded = try XCTUnwrap(CIImage(data: jpeg))
+        XCTAssertEqual(decoded.extent.width, 65500)
+        let bytes = pixels(decoded, engine: engine)
+        XCTAssertEqual(Int(bytes[0]), 40, accuracy: 6)
+        XCTAssertEqual(Int(bytes[(65500 - 1) * 4]), 220, accuracy: 6)
+    }
+
+    func testScanGrainMatchesFullFrameAcrossTileBoundaries() throws {
+        let engine = try grainEngine()
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        // Nonuniform tones and partial edge tiles expose both origin and weighting errors.
+        let width = 2081, height = 543
+        var columns = Data()
+        for x in 0..<width {
+            let value = UInt8(50 + (x / 64) % 15 * 10)
+            columns.append(Data(repeating: value, count: height * 4))
+        }
+        columns.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            for i in 0..<(width * height) {
+                if i % height < 117 {
+                    bytes[4 * i] = 130
+                    bytes[4 * i + 1] = 130
+                    bytes[4 * i + 2] = 130
+                }
+                bytes[4 * i + 3] = 255
+            }
+        }
+        let image = SlitScanImage(height: height, columns: columns)
+        var parameters = FilterParameters.initialAA
+        parameters.grain = GrainSettings(brand: .kodak, iso: 1600, strength: 100)
+        let toned = engine.previewTone(to: image.image(), parameters: parameters)
+        let whole = try FilmGrainFilter.apply(to: toned, settings: parameters.grain, seed: 327)
+        let tiled = try FilmGrainFilter.apply(to: toned, settings: parameters.grain, seed: 327,
+                                             scan: (engine.context, device))
+        for rect in [CGRect(x: 2000, y: 470, width: 81, height: 73),
+                     CGRect(x: 10, y: 12, width: 200, height: 170)] {
+            let a = pixels(whole.cropped(to: rect), engine: engine)
+            let b = pixels(tiled.cropped(to: rect), engine: engine)
+            XCTAssertLessThanOrEqual(zip(a, b).map { abs(Int($0) - Int($1)) }.max()!, 1)
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try engine.writeScanJPEG(image, parameters: parameters, grainSeed: 327, to: file)
+        let saved = try XCTUnwrap(CIImage(contentsOf: file))
+        let original = try engine.jpeg(from: image.image(), parameters: parameters, grainSeed: 327)
+        let reference = try XCTUnwrap(CIImage(data: original))
+        XCTAssertEqual(saved.extent, reference.extent)
+        for rect in [CGRect(x: 2000, y: 259, width: 81, height: 73),
+                     CGRect(x: 0, y: 0, width: 128, height: 543)] {
+            let a = pixels(reference.cropped(to: rect), engine: engine)
+            let b = pixels(saved.cropped(to: rect), engine: engine)
+            let error = zip(a, b).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+            XCTAssertLessThan(Double(error) / Double(a.count), 1)
+        }
+    }
+
+    func testScanJPEGWithGrainAtMaximumWidth() throws {
+        let engine = try grainEngine()
+        let fullSize = ProcessInfo.processInfo.environment["MONOCAMERA_FULL_SCAN"] == "1"
+        let height = fullSize ? 1920 : 39
+        let width = SlitScanConfiguration.maximumJPEGWidth
+        let strip = [UInt32](repeating: 0xFF808080, count: height).withUnsafeBytes { Data($0) }
+        var scan = SlitScanAccumulator(pixelsPerSecond: 120, speed: .eight, maximumDuration: 600)
+        for i in 0..<72000 { XCTAssertEqual(scan.append(strip, at: Double(i) / 120), .accepted) }
+        XCTAssertEqual(scan.append(strip, at: 600), .limit)
+        let image = try XCTUnwrap(scan.finish())
+        XCTAssertEqual(image.storedCount, 72000)
+        if fullSize { XCTAssertNotNil(image.backingFile) }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
+        defer { try? FileManager.default.removeItem(at: file) }
+        var parameters = FilterParameters.initialAA
+        parameters.grain = GrainSettings(brand: .ilford, iso: 800, strength: 100)
+        try engine.writeScanJPEG(image, parameters: parameters, grainSeed: 831, to: file)
+        let jpeg = try XCTUnwrap(CGImageSourceCreateWithURL(file as CFURL, nil))
+        let info = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(jpeg, 0, nil) as? [String: Any])
+        XCTAssertEqual(info[kCGImagePropertyPixelWidth as String] as? Int, width)
+        XCTAssertEqual(info[kCGImagePropertyPixelHeight as String] as? Int, height)
+        // Avoid including a 126 MP JPEG decode in export memory measurements.
+        if fullSize { return }
+        let result = try XCTUnwrap(CIImage(contentsOf: file))
+        for x in [0, 2040, 32760, width - 40] {
+            let region = result.cropped(to: CGRect(x: x, y: 0, width: 40, height: height))
+            let bytes = pixels(region, engine: engine)
+            let values = stride(from: 0, to: bytes.count, by: 4).map { Int(bytes[$0]) }
+            XCTAssertGreaterThan(values.max()! - values.min()!, 25)
+        }
+    }
+
+    func testScanExportRefusesInsufficientHeadroomBeforeCreatingFile() throws {
+        let engine = try grainEngine()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let image = SlitScanImage(height: 1, columns: Data([0, 0, 0, 255]))
+        let low = ScanExportBudget(available: { 10 * 1024 * 1024 })
+        XCTAssertThrowsError(try engine.writeScanJPEG(image, parameters: .initialAA, grainSeed: 1,
+                                                      to: file, budget: low)) {
+            XCTAssertEqual($0 as? CameraError, .slitLowMemory)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testScanExportRechecksMemoryAndCanRetryAfterPressure() throws {
+        let engine = try grainEngine()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let columns = [UInt32](repeating: 0xFF808080, count: 4100 * 12).withUnsafeBytes { Data($0) }
+        let image = SlitScanImage(height: 12, columns: columns)
+        var parameters = FilterParameters.initialAA
+        parameters.grain.strength = 75
+        var checks = 0
+        let budget = ScanExportBudget {
+            checks += 1
+            return checks <= 2 ? 512 * 1024 * 1024 : 0
+        }
+        XCTAssertThrowsError(try engine.writeScanJPEG(image, parameters: parameters, grainSeed: 1,
+                                                      to: file, budget: budget)) {
+            XCTAssertEqual($0 as? CameraError, .slitLowMemory)
+        }
+        XCTAssertEqual(checks, 3)
+        try engine.writeScanJPEG(image, parameters: parameters, grainSeed: 1, to: file)
+        let result = try XCTUnwrap(CIImage(contentsOf: file))
+        XCTAssertEqual(result.extent.width, 4100)
+    }
+
+    func testSlitSpeedPreviewAcrossSpilledStripsMatchesRestoredImage() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var scan = SlitScanAccumulator(pixelsPerSecond: 120, speed: .double, maximumDuration: 600)
+        for i in 0..<1200 {
+            if i == 600 { scan.setSpeed(.eight) }
+            let column = Data(repeating: UInt8(i % 255), count: 1920 * 4)
+            _ = scan.append(column, at: Double(i) / 120)
+        }
+        let preview = try XCTUnwrap(scan.preview(maxDimension: 420))
+        let image = try XCTUnwrap(scan.finish())
+        XCTAssertNotNil(image.backingFile)
+        XCTAssertEqual(image.width, 6000)
+        XCTAssertEqual(image.columns.count, 1200 * 1920 * 4)
+        let draft = SlitScanDraft(id: UUID(), image: image, parameters: .initialAA, grainSeed: 2, wasInterrupted: false)
+        let staged = try await SlitScanStore(directory: directory).stage(draft)
+        let engine = try grainEngine()
+        XCTAssertEqual(staged.draft.image.width, image.width)
+        XCTAssertEqual(pixels(preview, engine: engine), pixels(staged.draft.image.image(maxDimension: 420), engine: engine))
+    }
+
+    func testSlitSpeedStepsAndPreferenceAreIndependentOfRollingShutter() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(SlitScanSpeed.remembered(in: defaults), .normal)
+        RollingShutterSpeed.remember(0.75, in: defaults)
+        SlitScanSpeed.quadruple.remember(in: defaults)
+        XCTAssertEqual(SlitScanSpeed.remembered(in: defaults), .quadruple)
+        XCTAssertEqual(RollingShutterSpeed.remembered(in: defaults), 0.75)
+        XCTAssertEqual(SlitScanSpeed.half.stepped(faster: false), .half)
+        XCTAssertEqual(SlitScanSpeed.eight.stepped(faster: true), .eight)
+        XCTAssertEqual(SlitScanSpeed.half.stepped(faster: true), .normal)
+        XCTAssertEqual(SlitScanSpeed.quadruple.stepped(faster: false), .double)
+    }
+
     func testSlitScanAt120FPSKeepsTenMinutesWithinJPEGWidth() {
         let column = Data([10, 20, 30, 255])
         var scan = SlitScanAccumulator(pixelsPerSecond: SlitScanFrameRate.fps120.pixelsPerSecond,
@@ -655,6 +890,44 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         }
         XCTAssertEqual(scan.append(column, at: 600), .limit)
         XCTAssertEqual(scan.finish()?.width, SlitScanConfiguration.maximumJPEGWidth)
+    }
+
+    func testFailedFirstSpoolWriteInterruptsAndRetainsOnlyBufferedColumns() throws {
+        let column = Data(repeating: 42, count: 4096 * 4)
+        var scan = SlitScanAccumulator(pixelsPerSecond: 120, maximumDuration: 600,
+                                       write: { _, _ in throw CocoaError(.fileWriteOutOfSpace) })
+        for i in 0..<256 { XCTAssertEqual(scan.append(column, at: Double(i) / 120), .accepted) }
+        XCTAssertEqual(scan.append(column, at: 256.0 / 120), .interrupted)
+        XCTAssertEqual(scan.append(column, at: 257.0 / 120), .interrupted)
+        XCTAssertTrue(scan.storageFailed)
+        let image = try XCTUnwrap(scan.finish())
+        XCTAssertEqual(image.storedCount, 256)
+        XCTAssertNil(image.backingFile)
+    }
+
+    func testPartialWriteRollsBackToMappedPrefixDuringCaptureAndAtFinish() throws {
+        let column = Data(repeating: 82, count: 4096 * 4)
+        for failAtFinish in [false, true] {
+            var scan = SlitScanAccumulator(pixelsPerSecond: 120, maximumDuration: 600, write: { file, data in
+                if try file.offset() > 0 {
+                    try file.write(contentsOf: data.prefix(17))
+                    throw CocoaError(.fileWriteOutOfSpace)
+                }
+                try file.write(contentsOf: data)
+            })
+            for i in 0..<(failAtFinish ? 300 : 511) {
+                if i == 256 { scan.setSpeed(.eight) }
+                XCTAssertEqual(scan.append(column, at: Double(i) / 120), .accepted)
+            }
+            if !failAtFinish { XCTAssertEqual(scan.append(column, at: 511.0 / 120), .interrupted) }
+            let image = try XCTUnwrap(scan.finish())
+            XCTAssertTrue(scan.storageFailed)
+            XCTAssertEqual(image.storedCount, 255)
+            XCTAssertEqual(image.width, 255)
+            XCTAssertTrue(image.layout?.isValid(for: image.storedCount) == true)
+            let file = try XCTUnwrap(image.backingFile)
+            XCTAssertEqual(try file.url.resourceValues(forKeys: [.fileSizeKey]).fileSize, 255 * column.count)
+        }
     }
 
     private func makeSpilledDraft() throws -> SlitScanDraft {
@@ -2010,7 +2283,8 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         let crop = CGRect(x: 101, y: 117, width: 192, height: 192)
         let cropped = pixels(result.cropped(to: crop), engine: engine)
         for y in 0..<192 {
-            let offset = ((y + 94) * 384 + 84) * 4
+            // Bitmap row zero is at the top, CGRect's origin is at the bottom.
+            let offset = ((y + Int(image.extent.maxY - crop.maxY)) * 384 + 84) * 4
             XCTAssertEqual(Array(cropped[(y * 192 * 4)..<((y + 1) * 192 * 4)]),
                            Array(full[offset..<(offset + 192 * 4)]))
         }

@@ -15,7 +15,8 @@ let package = Package(
                           "Presets/PresetRepository.swift", "Camera/CameraError.swift", "Camera/CameraLens.swift",
                           "Camera/SlitScan.swift", "Camera/RollingShutter.swift", "Camera/CameraButtonInput.swift",
                           "Camera/CameraGamepad.swift", "Storage/SlitScanStore.swift",
-                          "Storage/PhotoProcessingQueue.swift", "Storage/PhotoLibraryService.swift", "Storage/ProvisioningProfile.swift"]),
+                          "Storage/PhotoProcessingQueue.swift", "Storage/PhotoLibraryService.swift", "Storage/ProvisioningProfile.swift"],
+                resources: [.copy("Filters/FilmGrain.metal")]),
         .testTarget(name: "MonoCameraCoreTests", dependencies: ["MonoCameraCore"],
                     path: "MonoCameraTests")
     ]

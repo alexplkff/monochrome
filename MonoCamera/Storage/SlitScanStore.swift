@@ -37,6 +37,7 @@ actor SlitScanStore {
         let byteCount: Int
         let colorProfile: Data?
         let orientation: RollingShutterOrientation?
+        let layout: SlitScanLayout?
         let parameters: FilterParameters
         let grainSeed: UInt32
         let wasInterrupted: Bool
@@ -94,7 +95,7 @@ actor SlitScanStore {
             let pixels = try Data(contentsOf: pixelsURL(manifest.id), options: .alwaysMapped)
             guard pixels.count == manifest.byteCount else { throw CameraError.invalidPhoto }
             let image = SlitScanImage(height: manifest.height, columns: pixels, colorProfile: manifest.colorProfile,
-                                      rollingOrientation: manifest.orientation)
+                                      rollingOrientation: manifest.orientation, layout: manifest.layout)
             draft = SlitScanDraft(id: manifest.id, image: image, parameters: manifest.parameters,
                                   grainSeed: manifest.grainSeed, wasInterrupted: manifest.wasInterrupted)
         } else {
@@ -105,6 +106,11 @@ actor SlitScanStore {
               !draft.image.columns.isEmpty,
               draft.image.columns.count.isMultiple(of: draft.image.height * 4) else {
             throw CameraError.invalidPhoto
+        }
+        if let layout = draft.image.layout {
+            guard draft.image.rollingOrientation == nil, layout.isValid(for: draft.image.storedCount) else {
+                throw CameraError.invalidPhoto
+            }
         }
         let receipt = (try? Data(contentsOf: receiptURL)).flatMap { try? decoder.decode(Receipt.self, from: $0) }
         let state = receipt?.id == draft.id ? receipt?.state ?? .pending : .pending
@@ -126,7 +132,7 @@ actor SlitScanStore {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let image = draft.image
         let manifest = Manifest(id: draft.id, height: image.height, byteCount: image.columns.count,
-                                colorProfile: image.colorProfile, orientation: image.rollingOrientation,
+                                colorProfile: image.colorProfile, orientation: image.rollingOrientation, layout: image.layout,
                                 parameters: draft.parameters, grainSeed: draft.grainSeed,
                                 wasInterrupted: draft.wasInterrupted)
         let metadata = try PropertyListEncoder().encode(manifest)
@@ -161,18 +167,24 @@ actor SlitScanStore {
             try setState(.failed, for: draft.id)
             throw CameraError.libraryPermissionDenied
         }
-        let jpeg: Data
+        let jpeg = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
+        defer { try? FileManager.default.removeItem(at: jpeg) }
         do {
-            jpeg = try autoreleasepool {
-                try engine.jpeg(from: draft.image.image(), parameters: draft.parameters, grainSeed: draft.grainSeed)
+            try autoreleasepool {
+                try engine.writeScanJPEG(draft.image, parameters: draft.parameters, grainSeed: draft.grainSeed, to: jpeg)
             }
         } catch {
-            try setState(.failed, for: draft.id)
+            // The durable draft is still pending even if a full disk prevents writing a receipt.
+            try? setState(.failed, for: draft.id)
+            if (error as? CocoaError)?.code == .fileWriteOutOfSpace ||
+                (error as? POSIXError)?.code == .ENOSPC {
+                throw CameraError.slitExportOutOfSpace
+            }
             throw error
         }
         // A relaunch during an unfinished PhotoKit transaction must never replay it automatically.
         try setState(.saving, for: draft.id)
-        guard await PhotoLibraryService.save(jpeg, type: .jpeg) else {
+        guard await PhotoLibraryService.saveJPEG(at: jpeg) else {
             try setState(.failed, for: draft.id)
             throw CameraError.saveFailed
         }

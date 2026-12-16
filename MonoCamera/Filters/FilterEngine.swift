@@ -5,6 +5,9 @@ import Foundation
 import Metal
 import ImageIO
 import UniformTypeIdentifiers
+#if os(iOS)
+import os
+#endif
 
 final class FilterEngine: @unchecked Sendable {
     let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -210,39 +213,87 @@ final class FilterEngine: @unchecked Sendable {
 
     func jpeg(from source: CIImage, parameters: FilterParameters, grainSeed: UInt32,
               properties: [String: Any] = [:]) throws -> Data {
-        if !parameters.usesColorLUT && parameters.grain.safeStrength > 0 && !supportsGrain {
-            throw CameraError.photoProcessingFailed
-        }
-        let filtered = try applyExternalLUT(to: source, adjustment: parameters.lut)
-        let toned = applyProfileTone(to: filtered, parameters: parameters)
-        let result = parameters.usesColorLUT ? toned :
-            try FilmGrainFilter.apply(to: toned, settings: parameters.grain, seed: grainSeed)
-        var properties = properties
-        // Pixel orientation has already been applied, so the output metadata must say upright.
-        properties[kCGImagePropertyOrientation as String] = 1
-        let cgImage: CGImage?
-        // Grain needs statistics from the entire frame. Avoid repeating that pass for each strip.
-        if result.extent.width > 16_384, result.extent.origin == .zero,
-           parameters.usesColorLUT || parameters.grain.safeStrength == 0 {
-            cgImage = JPEGStripSource(context: context, image: result, colorSpace: colorSpace).makeImage()
-        } else {
-            cgImage = context.createCGImage(result, from: result.extent, format: .RGBA8, colorSpace: colorSpace)
-        }
-        guard let cgImage else { throw CameraError.photoProcessingFailed }
         let output = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(output as CFMutableData,
                                                                  UTType.jpeg.identifier as CFString, 1, nil) else {
             throw CameraError.photoProcessingFailed
         }
+        let wide = max(source.extent.width, source.extent.height) > 16_384
+        try encodeJPEG(source, parameters: parameters, grainSeed: grainSeed, properties: properties,
+                       destination: destination, budget: wide ? ScanExportBudget() : nil)
+        return output as Data
+    }
+
+    // The caller owns the temporary file, including cleanup after PhotoKit finishes.
+    func writeScanJPEG(_ image: SlitScanImage, parameters: FilterParameters, grainSeed: UInt32,
+                       to url: URL, budget: ScanExportBudget = ScanExportBudget()) throws {
+        try budget.check()
+        guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString,
+                                                               1, nil) else { throw CameraError.saveFailed }
+        try encodeJPEG(image.image(), parameters: parameters, grainSeed: grainSeed, properties: [:],
+                       destination: destination, budget: budget)
+    }
+
+    private func encodeJPEG(_ source: CIImage, parameters: FilterParameters, grainSeed: UInt32,
+                            properties: [String: Any], destination: CGImageDestination,
+                            budget: ScanExportBudget?) throws {
+        if !parameters.usesColorLUT && parameters.grain.safeStrength > 0 && !supportsGrain {
+            throw CameraError.photoProcessingFailed
+        }
+        let filtered = try applyExternalLUT(to: source, adjustment: parameters.lut)
+        let toned = applyProfileTone(to: filtered, parameters: parameters)
+        let renderContext: CIContext
+        if budget != nil {
+            // Keep the export's cache and its memory limit independent of the live viewfinder.
+            var options: [CIContextOption: Any] = [
+                .cacheIntermediates: false, .workingColorSpace: colorSpace, .outputColorSpace: colorSpace
+            ]
+            if #available(iOS 17, macOS 14, *) { options[.memoryTarget] = 32 }
+            renderContext = CIContext(mtlDevice: device, options: options)
+        } else {
+            renderContext = context
+        }
+        let result = parameters.usesColorLUT ? toned :
+            try FilmGrainFilter.apply(to: toned, settings: parameters.grain, seed: grainSeed,
+                                      scan: budget.map { _ in (renderContext, device) },
+                                      checkMemory: { try budget?.check() })
+        let cgImage: CGImage?
+        if let budget {
+            cgImage = try JPEGStripSource(context: renderContext, image: result, colorSpace: colorSpace,
+                                          budget: budget).makeImage()
+        } else {
+            cgImage = context.createCGImage(result, from: result.extent, format: .RGBA8, colorSpace: colorSpace)
+        }
+        guard let cgImage else { throw CameraError.photoProcessingFailed }
+        var properties = properties
+        properties[kCGImagePropertyOrientation as String] = 1
         properties[kCGImageDestinationLossyCompressionQuality as String] = 0.94
+        try budget?.check()
         CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { throw CameraError.photoProcessingFailed }
-        return output as Data
     }
 }
 
-// ImageIO can request arbitrary byte ranges. Render only the corresponding rows,
-// in bounded strips, keeping Core Image's lower-left origin out of the JPEG.
+// Check remaining process headroom again between tiles. This is a conservative margin,
+// not a guarantee: the camera and other renderers may allocate memory concurrently.
+struct ScanExportBudget {
+    var available: () -> Int? = {
+        #if os(iOS) && !targetEnvironment(simulator)
+        return os_proc_available_memory()
+        #else
+        return nil
+        #endif
+    }
+
+    func check() throws {
+        // Leave headroom for another tile, row staging, the encoder and camera.
+        // This is the remaining margin, not a cap on the overall footprint.
+        if let bytes = available(), bytes < 96 * 1024 * 1024 { throw CameraError.slitLowMemory }
+    }
+}
+
+// ImageIO may request the entire raster at once from a callback provider.
+// Give it a direct, read-only mapping of a completed file instead of a heap copy.
 private final class JPEGStripSource {
     let context: CIContext
     let image: CIImage
@@ -251,7 +302,11 @@ private final class JPEGStripSource {
     let height: Int
     var stride: Int { width * 4 }
 
-    init(context: CIContext, image: CIImage, colorSpace: CGColorSpace) {
+    private let budget: ScanExportBudget
+    private var band = Data()
+
+    init(context: CIContext, image: CIImage, colorSpace: CGColorSpace, budget: ScanExportBudget) {
+        self.budget = budget
         self.context = context
         self.image = image
         self.colorSpace = colorSpace
@@ -259,20 +314,32 @@ private final class JPEGStripSource {
         height = Int(image.extent.height)
     }
 
-    func makeImage() -> CGImage? {
-        var callbacks = CGDataProviderDirectCallbacks(version: 0, getBytePointer: nil, releaseBytePointer: nil,
-            getBytesAtPosition: { info, output, position, count in
-                guard let info else { return 0 }
-                let source = Unmanaged<JPEGStripSource>.fromOpaque(info).takeUnretainedValue()
-                return source.read(into: output, position: Int(position), count: count)
-            }, releaseInfo: { info in
-                if let info { Unmanaged<JPEGStripSource>.fromOpaque(info).release() }
-            })
-        let retained = Unmanaged.passRetained(self)
-        guard let provider = CGDataProvider(directInfo: retained.toOpaque(), size: off_t(stride * height),
-                                            callbacks: &callbacks) else {
-            retained.release()
-            return nil
+    func makeImage() throws -> CGImage? {
+        let bandRows = min(256, max(1, 8 * 1024 * 1024 / stride))
+        let pixels: NSData
+        if height <= bandRows {
+            try renderBand(start: 0, rows: height)
+            pixels = band as NSData
+        } else {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".rgba")
+            defer { try? FileManager.default.removeItem(at: file) }
+            try Data().write(to: file, options: .withoutOverwriting)
+            let handle = try FileHandle(forWritingTo: file)
+            do {
+                for start in Swift.stride(from: 0, to: height, by: bandRows) {
+                    try renderBand(start: start, rows: min(bandRows, height - start))
+                    try handle.write(contentsOf: band)
+                }
+                try handle.close()
+            } catch {
+                try? handle.close()
+                throw error
+            }
+            band = Data()
+            pixels = try NSData(contentsOf: file, options: .alwaysMapped)
+        }
+        guard pixels.length == stride * height, let provider = CGDataProvider(data: pixels) else {
+            throw CameraError.photoProcessingFailed
         }
         return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
                        bytesPerRow: stride, space: colorSpace,
@@ -280,32 +347,32 @@ private final class JPEGStripSource {
                        provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }
 
-    private func read(into output: UnsafeMutableRawPointer, position: Int, count: Int) -> Int {
-        guard position >= 0, position < height * stride else { return 0 }
-        let length = min(count, height * stride - position)
-        var offset = 0
-        while offset < length {
-            let row = (position + offset) / stride
-            let skip = (position + offset) % stride
-            let rows = min(32, max(1, (length - offset + skip) / stride))
-            let bounds = CGRect(x: 0, y: height - row - rows, width: width, height: rows)
-            let bytes = min(length - offset, rows * stride - skip)
-            autoreleasepool {
-                let dst = output.advanced(by: offset)
-                if skip == 0 && bytes == rows * stride {
-                    context.render(image, toBitmap: dst, rowBytes: stride, bounds: bounds,
-                                   format: .RGBA8, colorSpace: colorSpace)
-                } else {
-                    var buffer = Data(count: rows * stride)
-                    buffer.withUnsafeMutableBytes { raw in
-                        context.render(image, toBitmap: raw.baseAddress!, rowBytes: stride, bounds: bounds,
-                                       format: .RGBA8, colorSpace: colorSpace)
-                        dst.copyMemory(from: raw.baseAddress!.advanced(by: skip), byteCount: bytes)
+    private func renderBand(start: Int, rows: Int) throws {
+        try budget.check()
+        let rowBytes = stride
+        if band.count != rows * rowBytes { band = Data(count: rows * rowBytes) }
+        for x in Swift.stride(from: 0, to: width, by: 2048) {
+            try autoreleasepool {
+                try budget.check()
+                let columns = min(2048, width - x)
+                let bounds = CGRect(x: x, y: height - start - rows, width: columns, height: rows)
+                    .offsetBy(dx: image.extent.minX, dy: image.extent.minY)
+                var tile = Data(count: columns * 4 * rows)
+                try tile.withUnsafeMutableBytes { raw in
+                    let target = CIRenderDestination(bitmapData: raw.baseAddress!, width: columns, height: rows,
+                                                     bytesPerRow: columns * 4, format: .RGBA8)
+                    target.colorSpace = colorSpace
+                    target.isFlipped = true
+                    let task = try context.startTask(toRender: image, from: bounds, to: target, at: .zero)
+                    _ = try task.waitUntilCompleted()
+                    band.withUnsafeMutableBytes { output in
+                        for row in 0..<rows {
+                            output.baseAddress!.advanced(by: row * rowBytes + x * 4)
+                                .copyMemory(from: raw.baseAddress!.advanced(by: row * columns * 4), byteCount: columns * 4)
+                        }
                     }
                 }
             }
-            offset += bytes
         }
-        return length
     }
 }

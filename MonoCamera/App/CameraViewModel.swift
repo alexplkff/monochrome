@@ -76,6 +76,7 @@ final class CameraViewModel {
     private(set) var slitFrameSize: CGSize?
     private(set) var rollingShutterDuration: TimeInterval
     private(set) var rollingShutterSpeed: Double
+    private(set) var slitScanSpeed: SlitScanSpeed
     private(set) var supportedSlitFrameRates: [SlitScanFrameRate] = [.automatic]
     private var selectedSlitFrameRate: SlitScanFrameRate
     private(set) var slitTorchSupported = false
@@ -204,6 +205,7 @@ final class CameraViewModel {
         let savedDuration = defaults.object(forKey: Self.rollingShutterDurationKey) as? NSNumber
         self.rollingShutterDuration = RollingShutterTiming.duration(savedDuration?.doubleValue ?? RollingShutterTiming.initial)
         self.rollingShutterSpeed = RollingShutterSpeed.remembered(in: defaults)
+        self.slitScanSpeed = SlitScanSpeed.remembered(in: defaults)
         self.rawEnabled = defaults.bool(forKey: Self.rawPreferenceKey)
         self.autoMacroEnabled = defaults.bool(forKey: Self.autoMacroPreferenceKey)
         self.drawEnabled = defaults.bool(forKey: "camera.drawEnabled")
@@ -362,6 +364,13 @@ final class CameraViewModel {
         } else {
             commitCaptureMode(mode)
         }
+    }
+
+    func setSlitScanSpeed(_ speed: SlitScanSpeed) {
+        guard captureMode == .slitScan, slitPhase.allowsSpeedAdjustment, speed != slitScanSpeed else { return }
+        slitScanSpeed = speed
+        speed.remember(in: .standard)
+        if slitPhase == .recording { controller?.setSlitScanSpeed(speed) }
     }
 
     func setSlitFrameRate(_ rate: SlitScanFrameRate) {
@@ -1010,7 +1019,7 @@ final class CameraViewModel {
             let orientation = RollingShutterOrientation(rawValue: Int(photoRotationAngle)) ?? .portrait
             capture = .rolling(duration: rollingShutterDuration, orientation: orientation, speed: rollingShutterSpeed)
         } else {
-            capture = .fixed(slitFrameRate)
+            capture = .fixed(slitFrameRate, speed: slitScanSpeed)
         }
         slitRunID = id
         scanDisplay.reset()
@@ -1029,6 +1038,7 @@ final class CameraViewModel {
                 let draft = SlitScanDraft(id: id, image: image, parameters: parameters,
                                           grainSeed: UInt32.random(in: 0...0x00FF_FFFF),
                                           wasInterrupted: reason == .interrupted)
+                if let error { self.show(error) }
                 Task { await self.finishSlitScan(draft) }
             } else {
                 self.photoQueue.cancelCapture(id)

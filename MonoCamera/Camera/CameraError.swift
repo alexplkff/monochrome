@@ -52,6 +52,9 @@ enum CameraError: LocalizedError, Sendable {
     case libraryPermissionDenied
     case saveFailed
     case profileSaveFailed
+    case slitExportOutOfSpace
+    case slitWriteInterrupted
+    case slitLowMemory
     case slitDraftSaveFailed
     case slitSaveUnconfirmed
     case slitFrameRateUnavailable
@@ -68,6 +71,9 @@ enum CameraError: LocalizedError, Sendable {
         case .libraryPermissionDenied: "Разрешите добавление фото в медиатеку."
         case .saveFailed: "Не удалось сохранить снимки в Фото."
         case .profileSaveFailed: "Не удалось сохранить изменения профиля. Попробуйте снова."
+        case .slitExportOutOfSpace: "Недостаточно места для обработки снимка. Освободите место и повторите сохранение."
+        case .slitWriteInterrupted: "Запись прервана. Доступна часть прохода. Проверьте свободное место."
+        case .slitLowMemory: "Недостаточно оперативной памяти. Черновик сохранён. Повторите сохранение позже."
         case .slitDraftSaveFailed: "Не удалось сохранить щелевой снимок в приложении. Освободите место и повторите сохранение."
         case .slitSaveUnconfirmed: "Проверьте наличие снимка в «Фото» перед повторным сохранением."
         case .slitFrameRateUnavailable: "Эта частота кадров недоступна для активного объектива. Выберите другую частоту."

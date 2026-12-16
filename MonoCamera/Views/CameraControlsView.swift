@@ -108,7 +108,14 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
             guard lenses.indices.contains(next) else { return false }
             model.selectLens(lenses[next].id)
         case .slitFaster, .slitSlower:
-            guard model.captureMode == .rollingShutter, model.slitPhase.allowsSpeedAdjustment else { return false }
+            guard model.slitPhase.allowsSpeedAdjustment else { return false }
+            if model.captureMode == .slitScan {
+                let speed = model.slitScanSpeed.stepped(faster: button == .slitFaster)
+                guard speed != model.slitScanSpeed else { return false }
+                model.setSlitScanSpeed(speed)
+                return true
+            }
+            guard model.captureMode == .rollingShutter else { return false }
             let step = RollingShutterSpeed.adjustmentStep
             let speed = RollingShutterSpeed.clamped(model.rollingShutterSpeed + (button == .slitFaster ? step : -step))
             guard speed != model.rollingShutterSpeed else { return false }
@@ -200,6 +207,11 @@ struct CameraControlsView<Model: CameraScreenModel>: View {
                     }
                     .pickerStyle(.navigationLink)
                     .disabled(!model.cameraReady || model.isCapturing || model.isSwitchingLens)
+                    SlitSpeedPicker(model: model)
+                        .pickerStyle(.menu)
+                } footer: {
+                    let density = Double(model.slitFrameRate.pixelsPerSecond) * model.slitScanSpeed.rawValue
+                    Text("Развёртка даёт \(density.formatted()) пикс./с по горизонтали. Чем выше скорость, тем шире движущиеся объекты.")
                 }
             } else if model.captureMode == .rollingShutter {
                 Section {
@@ -631,6 +643,10 @@ private struct SlitControls<Model: CameraScreenModel>: View {
                 .frame(minHeight: CameraUIStyle.Camera.modeRowHeight)
                 if model.captureMode == .rollingShutter {
                     RollingSpeedSlider(model: model)
+                } else if model.captureMode == .slitScan {
+                    SlitSpeedPicker(model: model)
+                        .pickerStyle(.segmented)
+                        .frame(minHeight: CameraUIStyle.Camera.quickControlSize)
                 }
             }
         }
@@ -662,6 +678,19 @@ private struct ScanTimer: View {
         let seconds = display.elapsedSeconds
         Label(String(format: "%02d:%02d", seconds / 60, seconds % 60), systemImage: "record.circle")
             .monospacedDigit()
+    }
+}
+
+private struct SlitSpeedPicker<Model: CameraScreenModel>: View {
+    let model: Model
+
+    var body: some View {
+        Picker("Скорость развёртки", selection: Binding(get: { model.slitScanSpeed }, set: model.setSlitScanSpeed)) {
+            ForEach(SlitScanSpeed.allCases) { speed in
+                Text(speed.title).tag(speed)
+            }
+        }
+        .disabled(!model.slitPhase.allowsSpeedAdjustment)
     }
 }
 
