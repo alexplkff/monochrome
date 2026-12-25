@@ -29,6 +29,12 @@ struct ProvisioningProfile {
         let hours = Int(remaining / Self.secondsPerHour)
         guard hours > 0 else { return "Осталось меньше часа" }
 
+        let days = hours / 24
+        let remainingHours = hours % 24
+        let showsOneUnit = days == 0 || remainingHours == 0
+        let count = days == 0 ? remainingHours : days
+        let verb = showsOneUnit && count % 10 == 1 && count % 100 != 11 ? "Остался" : "Осталось"
+
         var calendar = Calendar(identifier: .gregorian)
         calendar.locale = Locale(identifier: "ru")
         let formatter = DateComponentsFormatter()
@@ -36,8 +42,8 @@ struct ProvisioningProfile {
         formatter.allowedUnits = [.day, .hour]
         formatter.unitsStyle = .full
         formatter.zeroFormattingBehavior = .dropAll
-        return formatter.string(from: DateComponents(day: hours / 24, hour: hours % 24))
-            .map { "Осталось \($0)" }
+        return formatter.string(from: DateComponents(day: days, hour: remainingHours))
+            .map { "\(verb) \($0)" }
     }
 
     static func expirationDate(in profile: Data) -> Date? {
