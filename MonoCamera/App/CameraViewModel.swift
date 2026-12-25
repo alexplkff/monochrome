@@ -744,9 +744,9 @@ final class CameraViewModel {
         publishPreview()
     }
 
-    func removeLUT(_ reference: CubeLUTReference) throws {
-        try repository.removeLUT(reference)
-        toneDraft.removeLUT(reference)
+    func removeLUTs(_ ids: Set<CubeLUTReference.ID>) throws {
+        try repository.removeLUTs(ids)
+        toneDraft.removeLUTs(ids)
         availableLUTs = repository.state.lutLibrary
         presets = repository.state.presets.sorted(by: { $0.number < $1.number })
         publishPreview()

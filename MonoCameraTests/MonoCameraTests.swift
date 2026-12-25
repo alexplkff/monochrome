@@ -1265,7 +1265,7 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(repository.save(captured, for: otherProfile.number, alternateTones: draft.alternatives))
         XCTAssertTrue(repository.select(0))
 
-        try repository.removeLUT(first)
+        try repository.removeLUTs([first.id])
         XCTAssertEqual(repository.state.lutLibrary, [second])
         XCTAssertEqual(repository.selected.parameters.lut?.reference, second)
         XCTAssertEqual(repository.selected.toneDraft.luts, [second])
@@ -1274,7 +1274,7 @@ final class MonoCameraTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(otherAfterRemoval.parameters.contrast, -18)
         XCTAssertTrue(otherAfterRemoval.toneDraft.luts.isEmpty)
 
-        try repository.removeLUT(second)
+        try repository.removeLUTs([second.id])
         let reloaded = PresetRepository(url: repositoryURL)
         XCTAssertTrue(reloaded.state.lutLibrary.isEmpty)
         XCTAssertTrue(reloaded.selected.toneDraft.luts.isEmpty)

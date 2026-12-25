@@ -79,7 +79,7 @@ protocol CameraScreenModel: AnyObject, Observable {
     func updateWeight(_ channel: Int, value: Float)
     func updateContrast(_ value: Float)
     func selectLUT(_ reference: CubeLUTReference?)
-    func removeLUT(_ reference: CubeLUTReference) throws
+    func removeLUTs(_ ids: Set<CubeLUTReference.ID>) throws
     func updateLUTStrength(_ value: Float)
     func setLUTColorEnabled(_ enabled: Bool) throws
     func importLUT(_ url: URL, selectForProfile: Bool) async throws

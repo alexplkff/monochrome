@@ -47,9 +47,9 @@ struct FilterPreset: Codable, Equatable, Identifiable, Sendable {
     var label: String { number == 0 ? "AA" : (name ?? String(number)) }
     var toneDraft: ProfileToneDraft { ProfileToneDraft(active: parameters, alternatives: alternateTones) }
 
-    mutating func removeLUT(_ reference: CubeLUTReference) {
+    mutating func removeLUTs(_ ids: Set<CubeLUTReference.ID>) {
         var draft = toneDraft
-        draft.removeLUT(reference)
+        draft.removeLUTs(ids)
         parameters = draft.active
         alternateTones = draft.alternatives
     }
@@ -110,9 +110,12 @@ struct ProfileToneDraft: Sendable {
         active.grain = grain
     }
 
-    mutating func removeLUT(_ reference: CubeLUTReference) {
-        if active.lut?.reference.id == reference.id { select(nil) }
-        alternatives.removeAll { $0.lut?.reference.id == reference.id }
+    mutating func removeLUTs(_ ids: Set<CubeLUTReference.ID>) {
+        if let id = active.lut?.reference.id, ids.contains(id) { select(nil) }
+        alternatives.removeAll { tone in
+            guard let id = tone.lut?.reference.id else { return false }
+            return ids.contains(id)
+        }
     }
 }
 
@@ -185,12 +188,12 @@ final class PresetRepository {
         return reference
     }
 
-    func removeLUT(_ reference: CubeLUTReference) throws {
-        guard let index = state.lutLibrary.firstIndex(where: { $0.id == reference.id }) else { return }
+    func removeLUTs(_ ids: Set<CubeLUTReference.ID>) throws {
+        guard !ids.isEmpty, state.lutLibrary.contains(where: { ids.contains($0.id) }) else { return }
         let previous = state
-        state.lutLibrary.remove(at: index)
+        state.lutLibrary.removeAll { ids.contains($0.id) }
         for index in state.presets.indices {
-            state.presets[index].removeLUT(reference)
+            state.presets[index].removeLUTs(ids)
         }
         // The shared file can still be in use by a capture or a persisted double-exposure job.
         guard persist() else {

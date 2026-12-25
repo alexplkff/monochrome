@@ -287,7 +287,7 @@ struct LUTLibraryView<Model: CameraScreenModel>: View {
             get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }
         ), titleVisibility: .visible, presenting: pendingRemoval) { reference in
             Button("Удалить для всех профилей", role: .destructive) {
-                do { try model.removeLUT(reference) }
+                do { try model.removeLUTs([reference.id]) }
                 catch { errorMessage = error.localizedDescription }
             }
         } message: { reference in

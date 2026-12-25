@@ -172,10 +172,10 @@ final class CameraDesignModel: CameraScreenModel {
     func updateWeight(_ channel: Int, value: Float) { draft.setWeight(channel, to: value) }
     func updateContrast(_ value: Float) { draft.contrast = value }
     func selectLUT(_ reference: CubeLUTReference?) { toneDraft.select(reference) }
-    func removeLUT(_ reference: CubeLUTReference) {
-        availableLUTs.removeAll { $0.id == reference.id }
-        for index in presets.indices { presets[index].removeLUT(reference) }
-        toneDraft.removeLUT(reference)
+    func removeLUTs(_ ids: Set<CubeLUTReference.ID>) {
+        availableLUTs.removeAll { ids.contains($0.id) }
+        for index in presets.indices { presets[index].removeLUTs(ids) }
+        toneDraft.removeLUTs(ids)
     }
     func updateLUTStrength(_ value: Float) { draft.lut?.strength = value }
     func setLUTColorEnabled(_ enabled: Bool) { draft.lut?.preservesColor = enabled }
